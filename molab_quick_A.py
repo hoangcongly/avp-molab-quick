@@ -190,7 +190,27 @@ def _(OUT, WORK, mo):
     import traceback
 
     def free_gb(path=WORK):
-        return shutil.disk_usage(path).free / 1e9
+        """Free space in GB, or None when the system does not report a believable figure (some sandboxes
+        answer with a meaningless huge number). Tries the Python call and `df`, keeps the smaller sane value."""
+        vals = []
+        try:
+            vals.append(shutil.disk_usage(path).free / 1e9)
+        except Exception:
+            pass
+        try:
+            _r = subprocess.run(["df", "-Pk", str(path)], capture_output=True, text=True, timeout=20)
+            vals.append(int(_r.stdout.strip().splitlines()[-1].split()[3]) * 1024 / 1e9)
+        except Exception:
+            pass
+        vals = [v for v in vals if 0 <= v < 1e6]          # more than a million GB is not a real disk
+        return min(vals) if vals else None
+
+    def _free_text():
+        v = free_gb()
+        return (f"{v:.1f} GB" if v is not None else
+                "KHÔNG XÁC ĐỊNH ĐƯỢC (hệ thống không báo dung lượng thật; lỗi 'No space left on device' nghĩa là hết đĩa)")
+
+    free_gb.text = _free_text
 
     def gpu_line():
         try:
@@ -217,6 +237,8 @@ def _(OUT, WORK, mo):
 
     def need_disk(gb, what):
         have = free_gb()
+        if have is None:        # cannot be checked here: do not block, the cell text says so
+            return
         if have < gb:
             raise RuntimeError(f"Not enough free disk for {what}: need about {gb:.0f} GB, have {have:.1f} GB "
                                f"under {WORK}. Free space or choose a smaller option, then run this cell again.")
@@ -231,7 +253,7 @@ def _(OUT, WORK, mo):
             except Exception:
                 vers.append(f"{m}=?")
         text = (f"COPY THIS BACK\nstage: {stage}\npython: {sys.version.split()[0]} on {platform.platform()}\n"
-                f"gpu: {gpu_line()}\nfree disk: {free_gb():.1f} GB\n{' '.join(vers)}\n\n{tb[-6000:]}")
+                f"gpu: {gpu_line()}\nfree disk: {free_gb.text()}\n{' '.join(vers)}\n\n{tb[-6000:]}")
         (WORK / "last_error.txt").write_text(text, encoding="utf-8")
         return mo.md(f"### Lỗi ở bước `{stage}` - chép nguyên khối dưới đây gửi lại\n\n```text\n{text}\n```")
 
@@ -282,7 +304,7 @@ def _(IMAGE_MODE, WORK, free_gb, gpu_line, mo, platform, sys):
     | Python | `{sys.version.split()[0]}` on `{platform.system()}` {"" if _py_ok else "- **>= 3.13: gói `kokoro` có thể không cài được theo cách thường; dùng nút dự phòng bên dưới**"} |
     | GPU | `{gpu_line()}` |
     | RAM | {_ram} |
-    | Đĩa trống | **{free_gb():.1f} GB** tại `{WORK}` (cần khoảng 40 GB cho chế độ `full`) |
+    | Đĩa trống | **{free_gb.text()}** tại `{WORK}` (cần khoảng 40 GB cho chế độ `full`) |
     | Chế độ tranh | `{IMAGE_MODE}` |
     | Gói còn thiếu | {", ".join(f"`{p}`" for p in _missing) if _missing else "không thiếu gói nào"} |
 
@@ -542,7 +564,7 @@ def _(VOICES, build_narration, error_report, free_gb, mo, narr_btn, need_disk, t
     # ---------------------------------------------------------------- 3. narration (click to run)
     mo.stop(not narr_btn.value, mo.vstack([
         mo.md(f"## 3. Giọng đọc\n\nSẽ tải Kokoro-82M (Apache-2.0) khoảng **0,35 GB** từ Hugging Face. "
-              f"Đĩa trống hiện tại: {free_gb():.1f} GB. Thời gian trên card 96 GB: chưa đo "
+              f"Đĩa trống hiện tại: {free_gb.text()}. Thời gian trên card 96 GB: chưa đo "
               f"(trên laptop RTX 5050: vài giây cho mỗi giọng sau khi tải xong)."),
         narr_btn]))
     try:
@@ -728,7 +750,7 @@ def _(IMAGE_BATCHES, IMG_DOWNLOAD_GB, error_report, free_gb, gallery, generate_b
     mo.stop(not img_btn1.value, mo.vstack([
         mo.md(f"## 4. Tranh - nhóm 1 ({', '.join(IMAGE_BATCHES[0])})\n\nLần đầu sẽ tải Z-Image-Turbo (Apache-2.0) "
               f"khoảng **{IMG_DOWNLOAD_GB} GB** từ Hugging Face (transformer 24,6 GB + text encoder 8 GB + VAE). "
-              f"Đĩa trống: {free_gb():.1f} GB. Thời gian tải và thời gian mỗi tranh trên card 96 GB: chưa đo."),
+              f"Đĩa trống: {free_gb.text()}. Thời gian tải và thời gian mỗi tranh trên card 96 GB: chưa đo."),
         img_btn1]))
     try:
         need_disk(IMG_DOWNLOAD_GB + 6, "Z-Image-Turbo")
@@ -804,7 +826,7 @@ def _(AI_DISCLOSURE, CRF, FFMPEG, FONT_CAPTION, FONT_SUB, FONT_TITLE, FPS, Image
                 t = 0.0
             elif sid == "TITLE":
                 gap = tl[i + 1]["start"] - s["end"]
-                t = s["end"] + min(0.6, gap / 4)
+                t = s["end"] + min(0.25, gap / 8)
             elif phrase:
                 text = TEXT[sent]
                 before = text[: text.index(phrase)].rstrip()
@@ -834,21 +856,33 @@ def _(AI_DISCLOSURE, CRF, FFMPEG, FONT_CAPTION, FONT_SUB, FONT_TITLE, FPS, Image
                 for c in clauses:
                     acc += len(c)
                     ends.append(s["start"] + (s["end"] - s["start"]) * acc / tot)
-            groups, cur, cur_start, prev_e = [], "", s["start"], s["start"]
-            for c, e in zip(clauses, ends):
-                if cur and len(cur) + len(c) > 84:
-                    groups.append([cur.strip(), cur_start, prev_e])
-                    cur, cur_start = "", prev_e
-                cur, prev_e = cur + c, e
-            groups.append([cur.strip(), cur_start, s["end"]])
-            merged = []
-            for g in groups:
-                if merged and (g[2] - g[1] < 0.9 or merged[-1][2] - merged[-1][1] < 0.9):
-                    merged[-1][0] += " " + g[0]
-                    merged[-1][2] = g[2]
-                else:
-                    merged.append(g)
-            cues += [{"text": t, "start": a, "end": b + 0.15} for t, a, b in merged]
+            # choose cue boundaries among the clause boundaries (small dynamic programme): at most 84
+            # characters per cue, at least 0.9 s, and cut at sentence punctuation rather than at commas
+            ends[-1] = s["end"]
+            starts, n = [s["start"]] + ends[:-1], len(clauses)
+
+            def cue_cost(i, j, clauses=clauses, starts=starts, ends=ends, n=n):
+                t = "".join(clauses[i:j]).strip()
+                if len(t) > 84 and j - i > 1:
+                    return float("inf")
+                cost = (len(t) / 60.0) ** 2 + 0.35
+                if j < n and t[-1:] not in ".!?:;":
+                    cost += 0.8
+                if ends[j - 1] - starts[i] < 0.9:
+                    cost += 4.0
+                return cost
+
+            best, back = [0.0] + [float("inf")] * n, [0] * (n + 1)
+            for j in range(1, n + 1):
+                for i in range(j):
+                    c = best[i] + cue_cost(i, j)
+                    if c < best[j]:
+                        best[j], back[j] = c, i
+            groups, j = [], n
+            while j > 0:
+                groups.append(("".join(clauses[back[j]:j]).strip(), starts[back[j]], ends[j - 1]))
+                j = back[j]
+            cues += [{"text": t, "start": a, "end": b + 0.15} for t, a, b in reversed(groups)]
         for a, b in zip(cues, cues[1:]):
             a["end"] = min(a["end"], b["start"] - 0.02)
         return cues
