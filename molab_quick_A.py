@@ -115,8 +115,8 @@ def _():
     _rest = [("Tản Viên", "Tahn Vee-en"), ("Hùng", "Hoong")]
     LEXICON_ALT = {
         "Hiện tại (Twee Tin / Sun Tin / Mee Nuh-ung)": LEXICON,
-        "Thử 1 (Twee Ting / Suhn Ting / Mee Nung)":
-            [("Thủy Tinh", "Twee Ting"), ("Sơn Tinh", "Suhn Ting"), ("Mỵ Nương", "Mee Nung")] + _rest,
+        "Thử 1 (Twee Ting / Sun Ting / Mee Nung)":
+            [("Thủy Tinh", "Twee Ting"), ("Sơn Tinh", "Sun Ting"), ("Mỵ Nương", "Mee Nung")] + _rest,
         "Thử 2 (Twee Ting / Suhn Ting / Mee Nuong)":
             [("Thủy Tinh", "Twee Ting"), ("Sơn Tinh", "Suhn Ting"), ("Mỵ Nương", "Mee Nuong")] + _rest,
     }
