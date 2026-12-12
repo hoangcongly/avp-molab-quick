@@ -109,14 +109,15 @@ def _():
     SOURCES = ["Lĩnh Nam chích quái (14th-15th century compilation)", "Đại Việt sử ký toàn thư"]
 
     # display text -> TTS respelling (edit by ear)
-    LEXICON = [("Thủy Tinh", "Twee Tin"), ("Sơn Tinh", "Sun Tin"), ("Mỵ Nương", "Mee Nuh-ung"),
+    # Chosen by ear by the channel owner on 2026-12-13 (was Twee Tin / Sun Tin / Mee Nuh-ung).
+    LEXICON = [("Thủy Tinh", "Twee Ting"), ("Sơn Tinh", "Sun Ting"), ("Mỵ Nương", "Mee Nung"),
                ("Tản Viên", "Tahn Vee-en"), ("Hùng", "Hoong")]
     # alternative respellings to compare by ear in the optional "Thử phiên âm" cell (not used for the video)
     _rest = [("Tản Viên", "Tahn Vee-en"), ("Hùng", "Hoong")]
     LEXICON_ALT = {
-        "Hiện tại (Twee Tin / Sun Tin / Mee Nuh-ung)": LEXICON,
-        "Thử 1 (Twee Ting / Sun Ting / Mee Nung)":
-            [("Thủy Tinh", "Twee Ting"), ("Sơn Tinh", "Sun Ting"), ("Mỵ Nương", "Mee Nung")] + _rest,
+        "Bản chính (Twee Ting / Sun Ting / Mee Nung)": LEXICON,
+        "Bản cũ (Twee Tin / Sun Tin / Mee Nuh-ung)":
+            [("Thủy Tinh", "Twee Tin"), ("Sơn Tinh", "Sun Tin"), ("Mỵ Nương", "Mee Nuh-ung")] + _rest,
         "Thử 2 (Twee Ting / Suhn Ting / Mee Nuong)":
             [("Thủy Tinh", "Twee Ting"), ("Sơn Tinh", "Suhn Ting"), ("Mỵ Nương", "Mee Nuong")] + _rest,
     }
