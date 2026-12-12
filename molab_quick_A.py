@@ -111,6 +111,15 @@ def _():
     # display text -> TTS respelling (edit by ear)
     LEXICON = [("Thủy Tinh", "Twee Tin"), ("Sơn Tinh", "Sun Tin"), ("Mỵ Nương", "Mee Nuh-ung"),
                ("Tản Viên", "Tahn Vee-en"), ("Hùng", "Hoong")]
+    # alternative respellings to compare by ear in the optional "Thử phiên âm" cell (not used for the video)
+    _rest = [("Tản Viên", "Tahn Vee-en"), ("Hùng", "Hoong")]
+    LEXICON_ALT = {
+        "Hiện tại (Twee Tin / Sun Tin / Mee Nuh-ung)": LEXICON,
+        "Thử 1 (Twee Ting / Suhn Ting / Mee Nung)":
+            [("Thủy Tinh", "Twee Ting"), ("Sơn Tinh", "Suhn Ting"), ("Mỵ Nương", "Mee Nung")] + _rest,
+        "Thử 2 (Twee Ting / Suhn Ting / Mee Nuong)":
+            [("Thủy Tinh", "Twee Ting"), ("Sơn Tinh", "Suhn Ting"), ("Mỵ Nương", "Mee Nuong")] + _rest,
+    }
 
     VOICES = [  # slot, Kokoro voice, language code (a = US, b = UK), speed
         ("voice1", "bm_george", "b", 0.95),
@@ -120,19 +129,21 @@ def _():
     LEAD_IN_S, PAUSE_S, TAIL_S = 0.8, 0.45, 2.0
 
     # (id, display text, pause after in seconds or None for the default)
+    # Pause rhythm (edited after a listening review): tight between the action beats (6-8), a longer beat of
+    # 1.0-1.3 s only before the punch lines (9, 12, 13), and a 3 s gap after 3 that holds the title card.
     SENTENCES = [
         (1, "Every summer, the Red River rises.", 0.8),
         (2, "For centuries, the people of northern Vietnam have had a name for the one who sends the water.", None),
-        (3, "They call him Thủy Tinh, the lord of the waters, and they say he is still fighting over a wedding he lost.", 4.5),
-        (4, "The story begins at the court of the eighteenth Hùng king, who had a daughter named Mỵ Nương, and no idea whom she should marry.", 0.6),
-        (5, "One day, two strangers arrived to ask for her hand.", 0.6),
-        (6, "The first was Sơn Tinh, spirit of Mount Tản Viên.", None),
-        (7, "When he waved toward the east, sandbanks rose from the river. When he waved toward the west, hills climbed out of the plain.", 0.7),
-        (8, "The second was Thủy Tinh. He called the wind, and it came. He called the rain, and it fell.", 0.9),
-        (9, "The king could not choose.", None),
-        (10, "So he set a bride price no mortal could pay: an elephant with nine tusks, a rooster with nine spurs, and a horse with nine red manes.", 0.6),
-        (11, "Whoever brought them first, at dawn, would marry the princess.", 1.0),
-        (12, "One of them arrived before the sun.", 0.7),
+        (3, "They call him Thủy Tinh, the lord of the waters, and they say he is still fighting over a wedding he lost.", 3.0),
+        (4, "The story begins at the court of the eighteenth Hùng king, who had a daughter named Mỵ Nương, and no idea whom she should marry.", None),
+        (5, "One day, two strangers arrived to ask for her hand.", 0.35),
+        (6, "The first was Sơn Tinh, spirit of Mount Tản Viên.", 0.3),
+        (7, "When he waved toward the east, sandbanks rose from the river. When he waved toward the west, hills climbed out of the plain.", 0.35),
+        (8, "The second was Thủy Tinh. He called the wind, and it came. He called the rain, and it fell.", 1.2),
+        (9, "The king could not choose.", 0.5),
+        (10, "So he set a bride price no mortal could pay: an elephant with nine tusks, a rooster with nine spurs, and a horse with nine red manes.", None),
+        (11, "Whoever brought them first, at dawn, would marry the princess.", 1.3),
+        (12, "One of them arrived before the sun.", 1.0),
         (13, "The other arrived too late, and he has never forgiven it.", None),
     ]
 
@@ -161,7 +172,8 @@ def _():
     ]
     IMAGE_BATCHES = [["S01", "S02", "S04", "S05"], ["S06", "S07", "S08", "S09"], ["S10", "S11", "S12", "S13", "S14"]]
     return (AI_DISCLOSURE, CACHE, CRF, FPS, GGUF_FILE, HF_CACHE, IMAGE_BATCHES, IMAGE_MODE, IMG_H, IMG_W,
-            LEAD_IN_S, LEXICON, MODELS, OUT, PAUSE_S, Path, SENTENCES, SHOTS, SOURCES, STEPS, STYLE, SUBTITLE,
+            LEAD_IN_S, LEXICON, LEXICON_ALT, MODELS, OUT, PAUSE_S, Path, SENTENCES, SHOTS, SOURCES, STEPS, STYLE,
+            SUBTITLE,
             TAIL_S, TITLE, VID_H, VID_W, VOICES, WORK, XFADE_S, ZOOM, os)
 
 
@@ -522,7 +534,7 @@ def _(CACHE, FFMPEG, HF_CACHE, LEAD_IN_S, LEXICON, MODELS, PAUSE_S, SENTENCES, T
         return {"slot": slot, "voice": voice, "wav": d / "narration.wav", "total_s": len(mono) / 24000,
                 "speech_s": speech, "timeline": timeline, "loudness": loud}
 
-    return PUNCT, build_narration, re, run_ffmpeg, tts_text
+    return PUNCT, build_narration, re, run_ffmpeg, synth_sentence, tts_text
 
 
 @app.cell
@@ -550,6 +562,47 @@ def _(VOICES, build_narration, error_report, free_gb, mo, narr_btn, need_disk, t
         voice_pick,
     ])
     return narrations, voice_pick
+
+
+@app.cell
+def _(mo):
+    lex_btn = mo.ui.run_button(label="(Tùy chọn) Thử phiên âm khác cho tên riêng", kind="neutral")
+    return (lex_btn,)
+
+
+@app.cell
+def _(LEXICON_ALT, SENTENCES, VOICES, error_report, lex_btn, mo, np, re, sf, synth_sentence, voice_pick):
+    # ---------------------------------------------------------------- optional: compare name respellings by ear
+    # Reads sentences 3, 4 and 6 (they contain Thủy Tinh, Hùng, Mỵ Nương, Sơn Tinh, Tản Viên) with each
+    # respelling table, in the voice chosen above. Nothing here changes the video; to adopt a table, copy its
+    # respellings into LEXICON in the settings cell.
+    mo.stop(not lex_btn.value, mo.vstack([
+        mo.md("## (Tùy chọn) Thử phiên âm khác cho tên riêng\n\nĐọc lại 3 câu có tên riêng bằng giọng đang chọn, "
+              "mỗi bảng phiên âm một bản, để bạn so bằng tai. Không ảnh hưởng tới video."),
+        lex_btn]))
+    try:
+        import io as _io
+        _voice, _lang, _speed = next((v, l, s) for sl, v, l, s in VOICES if sl == voice_pick.value)
+
+        def _respell(text, lex):
+            for disp, spoken in sorted(lex, key=lambda e: -len(e[0])):
+                text = re.sub(rf"(?<!\w){re.escape(disp)}(?!\w)", spoken, text)
+            return text
+
+        _test = [t for i, t, _ in SENTENCES if i in (3, 4, 6)]
+        _rows = []
+        for _name, _lex in LEXICON_ALT.items():
+            _parts = []
+            for _t in _test:
+                _wav, _dur, _marks = synth_sentence(_respell(_t, _lex), _voice, _lang, _speed)
+                _parts += [sf.read(_wav, dtype="float32")[0], np.zeros(int(0.4 * 24000), np.float32)]
+            _buf = _io.BytesIO()
+            sf.write(_buf, np.concatenate(_parts), 24000, format="WAV", subtype="PCM_16")
+            _rows.append(mo.vstack([mo.md(f"**{_name}**"), mo.audio(src=_buf.getvalue())]))
+    except Exception:
+        mo.stop(True, error_report("lexicon test"))
+    mo.vstack([mo.md("## (Tùy chọn) Thử phiên âm - nghe và so sánh"), *_rows])
+    return
 
 
 @app.cell
