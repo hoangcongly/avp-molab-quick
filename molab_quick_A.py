@@ -153,18 +153,6 @@ def _():
              "Hand-painted and stylized, not photorealistic. The picture contains no text, no letters, no "
              "calligraphy, no seal stamps, no signature, no watermark, no border and no modern objects.")
 
-    # Style block for shots that are redrawn after the first review (S11, S12a, S12b and anything listed in
-    # USE_REVISED). The approved shots keep STYLE above, unchanged, so that the same pictures come back.
-    STYLE_REDRAW = ("Traditional Vietnamese ink-wash and mineral pigment illustration on aged paper, muted earth "
-                    "palette with indigo and vermilion accents, fine brush linework, flat layered perspective, soft "
-                    "paper grain. Full-bleed edge-to-edge composition, the painting fills the whole frame, no paper "
-                    "border, no cream frame, no margins. Any people, buildings and objects belong to the Đông Sơn and "
-                    "Lạc Việt culture of Bronze Age northern Vietnam, with weathered thatched roofs, stilt houses "
-                    "and upright bronze drums, never Chinese court costume or palace architecture, and not a "
-                    "Japanese ukiyo-e print. Hand-painted and stylized, not photorealistic. The picture contains no "
-                    "text, no letters, no calligraphy, no seal stamps, no signature, no watermark and no modern "
-                    "objects.")
-
     # id, first sentence, phrase where the shot starts (None = start of the sentence), motion, seeds, prompt
     # "S03" is the title card, not a painting: it sits in the pause after sentence 3 and reuses the S02 still
     # as a dark backdrop (S02 itself stays on screen through sentences 2 and 3).
@@ -179,10 +167,11 @@ def _():
         ("S08", 7, None, "pan_left", (1801, 1802), "Sandbanks rising out of a wide river and green hills climbing up from a flat plain, the land visibly lifting in layered terraces, stylized swirling water patterns, birds scattering into the sky, a tiny robed figure with one raised arm standing on a hilltop"),
         ("S09", 8, None, "push_in", (1901, 1902), "A fierce water spirit in the form of a tall man in flowing blue-green robes, his long hair streaming like flowing water, swirling wind and slanting rain around him, dark waves curling at his feet, stormy indigo sky, full figure seen from a middle distance"),
         ("S10", 9, None, "push_in", (2001, 2002), "An ancient king in a simple robe and a bronze-ornamented headdress sitting alone on a low wooden dais, chin resting on one hand, deep in thought, a single oil lamp, long shadows, a bronze drum beside him, seen from the side at a middle distance"),
-        # S11 redrawn (the profile view showed only two tusks); S12 split in two so each animal gets its own beat
-        ("S11", 10, "an elephant", "push_in", (2111, 2112), "A majestic ancient elephant seen from a three-quarter front angle, with a symmetrical fan of nine long ivory tusks spreading dramatically from its mouth, wearing a weathered crimson ceremonial cloth, standing among misty bamboo groves, traditional Vietnamese ink and mineral pigment painting on aged paper, full-bleed borderless composition, no frame, no margins"),
-        ("S12a", 10, "a rooster", "pan_left", (2211, 2212), "Close-up of a fierce, proud rooster standing on earthy ground with multiple sharp golden spurs clearly visible along both legs, rich dark and crimson feathers, traditional ink and mineral pigment painting on aged paper, full-bleed borderless"),
-        ("S12b", 10, "and a horse", "pull_out", (2221, 2222), "Wide shot of a noble white horse in full body with a long flowing crimson-red mane and tail standing against misty hills, plenty of empty pale sky above its head and ears, never cropped, traditional ink and mineral pigment painting on aged paper, full-bleed borderless"),
+        # S11 redrawn and S12 split in two (one beat per animal). Wording tested on the laptop model on 2026-12-13:
+        # best elephant had 4 tusks, not nine (the model does not count). These use the same STYLE as the rest.
+        ("S11", 10, "an elephant", "push_in", (2111, 2112), "A mythical elephant seen from a three-quarter front angle, facing the viewer, with a symmetrical fan of nine long ivory tusks spreading from its mouth like the ribs of a fan, four tusks on each side and one in the middle, a simple vermilion cloth on its back, standing in a misty bamboo forest that fills the whole background, no buildings, no people"),
+        ("S12a", 10, "a rooster", "pan_left", (2211, 2212), "Close-up of a proud rooster standing on bare earth, seen from the side, both legs fully visible, each leg bristling with a row of long sharp spurs, glossy black and russet feathers, red comb, a plain misty hillside behind it at first light, no buildings, no people"),
+        ("S12b", 10, "and a horse", "pull_out", (2221, 2222), "Wide full-body view of a pale grey horse standing in profile on a grassy hillside, its long mane falling in separate vermilion red tresses, the whole horse visible from hooves to ears, low rounded forest-green hills and mist behind it, empty pale sky above its head, no buildings, no people"),
         ("S13", 11, None, "pull_out", (2301, 2302), "Dawn at a wooden palace gate with a thatched roof, pale gold light breaking over the horizon, a single robed figure arriving on the path, seen small in the distance as a dark silhouette, long shadows, mist over the rice fields"),
         ("S14", 13, None, "push_in", (2401, 2402), "A lone figure in blue-green robes standing with his back to the viewer in heavy slanting rain at the edge of a rising river, looking toward a distant mountain with three peaks half hidden in cloud, dark indigo sky"),
     ]
@@ -190,7 +179,7 @@ def _():
                      ["S10", "S11", "S12a", "S12b", "S13", "S14"]]
 
     # Optional revised versions of shots that were already approved: id -> (new seeds, new prompt). They are
-    # used ONLY for the ids listed in USE_REVISED, drawn with STYLE_REDRAW, and replace the approved picture.
+    # used ONLY for the ids listed in USE_REVISED and replace the approved picture. NOT yet drawn anywhere.
     REVISED = {
         "S01": ((1111, 1112), "A wide river in flood at dusk in the Red River delta, swollen brown water spreading across the lowlands, long earthen dikes, bamboo groves and stilt houses standing in the water, weathered brown thatched roofs only, no bright red roofs, a small empty wooden boat tied to a post, heavy clouds low on the horizon, last amber light on the water"),
         "S04": ((1411, 1412), "Interior of a Bronze Age chieftain's hall of the ancient Văn Lang kingdom in northern Vietnam, a Hùng king seated on a low wooden platform under a tall thatched timber roof, bare-chested, wearing a dark red wrapped cloth, bronze arm rings and a tall feathered headdress like the figures engraved on Đông Sơn bronze drums, wide low Đông Sơn bronze drums with a sun-star face and a flared base standing beside the platform, bare-chested attendants in loincloths and feathered headdresses at both sides, wide view, small figures"),
@@ -200,16 +189,17 @@ def _():
     USE_REVISED = []        # for example ["S01", "S14"]; leave empty to keep every approved picture
 
     SHOTS = [s[:4] + REVISED[s[0]] if s[0] in USE_REVISED else s for s in SHOTS]
-    SHOT_STYLE = {s[0]: STYLE_REDRAW if s[0] in ("S11", "S12a", "S12b", *USE_REVISED) else STYLE for s in SHOTS}
+    SHOT_STYLE = {s[0]: STYLE for s in SHOTS}      # one style block for every shot (per-shot override point)
 
     # Candidate chosen for each shot after the first review on molab (1 or 2). Shots that are not listed, and
     # shots that are redrawn, start at 1. The radio buttons in the "Chọn tranh" cell can still override this.
     DEFAULT_PICKS = {"S01": "1", "S02": "1", "S04": "2", "S05": "1", "S06": "1", "S07": "1", "S08": "1",
-                     "S09": "1", "S10": "2", "S13": "1", "S14": "2"}
+                     "S09": "1", "S10": "2", "S13": "1", "S14": "2",
+                     "S11": "1", "S12a": "1", "S12b": "2"}      # last three: suggestion from the laptop test
     DEFAULT_PICKS = {k: v for k, v in DEFAULT_PICKS.items() if k not in USE_REVISED}
     return (AI_DISCLOSURE, CACHE, CRF, DEFAULT_PICKS, FPS, GGUF_FILE, HF_CACHE, IMAGE_BATCHES, IMAGE_MODE, IMG_H,
             IMG_W, LEAD_IN_S, LEXICON, LEXICON_ALT, MODELS, OUT, PAUSE_S, Path, REVISED, SENTENCES, SHOTS,
-            SHOT_STYLE, SOURCES, STEPS, STYLE, STYLE_REDRAW, SUBTITLE, USE_REVISED,
+            SHOT_STYLE, SOURCES, STEPS, STYLE, SUBTITLE, USE_REVISED,
             TAIL_S, TITLE, VID_H, VID_W, VOICES, WORK, XFADE_S, ZOOM, os)
 
 
@@ -848,7 +838,7 @@ def _(DEFAULT_PICKS, cands1, cands2, cands3, mo):
         sid: mo.ui.radio(options=["1", "2"][: len(paths)], inline=True,
                          value=DEFAULT_PICKS.get(sid, "1") if int(DEFAULT_PICKS.get(sid, "1")) <= len(paths) else "1")
         for sid, paths in candidates.items()})
-    _new = [sid for sid in candidates if sid not in DEFAULT_PICKS]
+    _new = [sid for sid in candidates if sid in ("S11", "S12a", "S12b") or sid not in DEFAULT_PICKS]
     mo.vstack([mo.md("## Chọn tranh\n\nCác cảnh đã duyệt được chọn sẵn theo DEFAULT_PICKS trong ô cấu hình. "
                      f"Cảnh vẽ mới, cần bạn xem và chọn: **{', '.join(_new) or 'không có'}**. "
                      "S03 là thẻ tiêu đề (dùng nền của S02) nên không có tranh để chọn.\n\n"
