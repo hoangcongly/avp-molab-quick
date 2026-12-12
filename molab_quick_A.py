@@ -152,12 +152,25 @@ def _():
              "Hand-painted and stylized, not photorealistic. The picture contains no text, no letters, no "
              "calligraphy, no seal stamps, no signature, no watermark, no border and no modern objects.")
 
+    # Style block for shots that are redrawn after the first review (S11, S12a, S12b and anything listed in
+    # USE_REVISED). The approved shots keep STYLE above, unchanged, so that the same pictures come back.
+    STYLE_REDRAW = ("Traditional Vietnamese ink-wash and mineral pigment illustration on aged paper, muted earth "
+                    "palette with indigo and vermilion accents, fine brush linework, flat layered perspective, soft "
+                    "paper grain. Full-bleed edge-to-edge composition, the painting fills the whole frame, no paper "
+                    "border, no cream frame, no margins. Any people, buildings and objects belong to the Đông Sơn and "
+                    "Lạc Việt culture of Bronze Age northern Vietnam, with weathered thatched roofs, stilt houses "
+                    "and upright bronze drums, never Chinese court costume or palace architecture, and not a "
+                    "Japanese ukiyo-e print. Hand-painted and stylized, not photorealistic. The picture contains no "
+                    "text, no letters, no calligraphy, no seal stamps, no signature, no watermark and no modern "
+                    "objects.")
+
     # id, first sentence, phrase where the shot starts (None = start of the sentence), motion, seeds, prompt
-    # The title card ("TITLE") sits in the pause after sentence 3 and reuses the S02 still as a dark backdrop.
+    # "S03" is the title card, not a painting: it sits in the pause after sentence 3 and reuses the S02 still
+    # as a dark backdrop (S02 itself stays on screen through sentences 2 and 3).
     SHOTS = [
         ("S01", 1, None, "push_in", (1101, 1102), "A wide river in flood at dusk in the Red River delta, swollen brown water spreading across the lowlands, long earthen dikes, bamboo groves and thatched stilt houses standing in the water, a small empty wooden boat tied to a post, heavy clouds low on the horizon, last amber light on the water"),
         ("S02", 2, None, "pan_up", (1201, 1202), "A vast dark storm cloud towering above a wide river, the shape of the cloud faintly suggesting a tall robed figure with flowing sleeves, curtains of rain falling to the water, tiny thatched houses on the far bank for scale"),
-        ("TITLE", 3, None, "push_in", (), ""),
+        ("S03", 3, None, "push_in", (), ""),
         ("S04", 4, None, "pull_out", (1401, 1402), "Interior of a Bronze Age royal hall of the ancient Văn Lang kingdom in northern Vietnam, a king seated on a raised wooden dais under a tall thatched timber roof with upturned eaves, large Đông Sơn bronze drums with a star pattern on the drum face standing beside the dais, attendants with feathered headdresses standing at both sides, wide view, small figures"),
         ("S05", 4, "who had a daughter", "pan_right", (1501, 1502), "A young princess seen only as a dark silhouette behind a woven bamboo screen, warm lamp light glowing through the screen, long hair, simple ancient robe, quiet timber room, a clay pot with an orchid in the foreground"),
         ("S06", 5, None, "push_in", (1601, 1602), "Two travellers seen from behind, walking side by side along a dirt path toward a wooden palace gate with a thatched roof and a timber palisade, one traveller in earth-brown robes, the other in blue-green robes, morning mist, rice fields, distant hills"),
@@ -165,15 +178,37 @@ def _():
         ("S08", 7, None, "pan_left", (1801, 1802), "Sandbanks rising out of a wide river and green hills climbing up from a flat plain, the land visibly lifting in layered terraces, stylized swirling water patterns, birds scattering into the sky, a tiny robed figure with one raised arm standing on a hilltop"),
         ("S09", 8, None, "push_in", (1901, 1902), "A fierce water spirit in the form of a tall man in flowing blue-green robes, his long hair streaming like flowing water, swirling wind and slanting rain around him, dark waves curling at his feet, stormy indigo sky, full figure seen from a middle distance"),
         ("S10", 9, None, "push_in", (2001, 2002), "An ancient king in a simple robe and a bronze-ornamented headdress sitting alone on a low wooden dais, chin resting on one hand, deep in thought, a single oil lamp, long shadows, a bronze drum beside him, seen from the side at a middle distance"),
-        ("S11", 10, "an elephant", "pan_right", (2101, 2102), "A majestic elephant with many long ivory tusks fanning out from its mouth, nine tusks, standing in profile in a misty bamboo forest, a simple vermilion cloth on its back"),
-        ("S12", 10, "a rooster", "pan_left", (2201, 2202), "A proud rooster standing in the foreground beside a pale horse whose long mane falls in many separate vermilion red tresses, misty hillside at first light"),
+        # S11 redrawn (the profile view showed only two tusks); S12 split in two so each animal gets its own beat
+        ("S11", 10, "an elephant", "push_in", (2111, 2112), "A majestic ancient elephant seen from a three-quarter front angle, with a symmetrical fan of nine long ivory tusks spreading dramatically from its mouth, wearing a weathered crimson ceremonial cloth, standing among misty bamboo groves, traditional Vietnamese ink and mineral pigment painting on aged paper, full-bleed borderless composition, no frame, no margins"),
+        ("S12a", 10, "a rooster", "pan_left", (2211, 2212), "Close-up of a fierce, proud rooster standing on earthy ground with multiple sharp golden spurs clearly visible along both legs, rich dark and crimson feathers, traditional ink and mineral pigment painting on aged paper, full-bleed borderless"),
+        ("S12b", 10, "and a horse", "pull_out", (2221, 2222), "Wide shot of a noble white horse in full body with a long flowing crimson-red mane and tail standing against misty hills, plenty of empty pale sky above its head and ears, never cropped, traditional ink and mineral pigment painting on aged paper, full-bleed borderless"),
         ("S13", 11, None, "pull_out", (2301, 2302), "Dawn at a wooden palace gate with a thatched roof, pale gold light breaking over the horizon, a single robed figure arriving on the path, seen small in the distance as a dark silhouette, long shadows, mist over the rice fields"),
         ("S14", 13, None, "push_in", (2401, 2402), "A lone figure in blue-green robes standing with his back to the viewer in heavy slanting rain at the edge of a rising river, looking toward a distant mountain with three peaks half hidden in cloud, dark indigo sky"),
     ]
-    IMAGE_BATCHES = [["S01", "S02", "S04", "S05"], ["S06", "S07", "S08", "S09"], ["S10", "S11", "S12", "S13", "S14"]]
-    return (AI_DISCLOSURE, CACHE, CRF, FPS, GGUF_FILE, HF_CACHE, IMAGE_BATCHES, IMAGE_MODE, IMG_H, IMG_W,
-            LEAD_IN_S, LEXICON, LEXICON_ALT, MODELS, OUT, PAUSE_S, Path, SENTENCES, SHOTS, SOURCES, STEPS, STYLE,
-            SUBTITLE,
+    IMAGE_BATCHES = [["S01", "S02", "S04", "S05"], ["S06", "S07", "S08", "S09"],
+                     ["S10", "S11", "S12a", "S12b", "S13", "S14"]]
+
+    # Optional revised versions of shots that were already approved: id -> (new seeds, new prompt). They are
+    # used ONLY for the ids listed in USE_REVISED, drawn with STYLE_REDRAW, and replace the approved picture.
+    REVISED = {
+        "S01": ((1111, 1112), "A wide river in flood at dusk in the Red River delta, swollen brown water spreading across the lowlands, long earthen dikes, bamboo groves and stilt houses standing in the water, weathered brown thatched roofs only, no bright red roofs, a small empty wooden boat tied to a post, heavy clouds low on the horizon, last amber light on the water"),
+        "S04": ((1411, 1412), "Interior of a Bronze Age chieftain's hall of the ancient Văn Lang kingdom in northern Vietnam, a Hùng king seated on a low wooden platform under a tall thatched timber roof, bare-chested, wearing a dark red wrapped cloth, bronze arm rings and a tall feathered headdress like the figures engraved on Đông Sơn bronze drums, wide low Đông Sơn bronze drums with a sun-star face and a flared base standing beside the platform, bare-chested attendants in loincloths and feathered headdresses at both sides, wide view, small figures"),
+        "S05": ((1511, 1512), "A princess seen strictly as a soft dark silhouette behind a woven bamboo screen, face obscured behind the screen, warm amber oil lamp glowing from behind, long hair, quiet timber room, a clay pot with an orchid in the foreground"),
+        "S14": ((2411, 2412), "A lone figure in blue-green robes standing with his back to the viewer in heavy slanting rain at the edge of a rising river, looking toward a distant mountain with three peaks half hidden in cloud, dark stormy slate-blue and deep forest-green mountains under heavy slanting rain, not red mountains, dark indigo sky"),
+    }
+    USE_REVISED = []        # for example ["S01", "S14"]; leave empty to keep every approved picture
+
+    SHOTS = [s[:4] + REVISED[s[0]] if s[0] in USE_REVISED else s for s in SHOTS]
+    SHOT_STYLE = {s[0]: STYLE_REDRAW if s[0] in ("S11", "S12a", "S12b", *USE_REVISED) else STYLE for s in SHOTS}
+
+    # Candidate chosen for each shot after the first review on molab (1 or 2). Shots that are not listed, and
+    # shots that are redrawn, start at 1. The radio buttons in the "Chọn tranh" cell can still override this.
+    DEFAULT_PICKS = {"S01": "1", "S02": "1", "S04": "2", "S05": "1", "S06": "1", "S07": "1", "S08": "1",
+                     "S09": "1", "S10": "2", "S13": "1", "S14": "2"}
+    DEFAULT_PICKS = {k: v for k, v in DEFAULT_PICKS.items() if k not in USE_REVISED}
+    return (AI_DISCLOSURE, CACHE, CRF, DEFAULT_PICKS, FPS, GGUF_FILE, HF_CACHE, IMAGE_BATCHES, IMAGE_MODE, IMG_H,
+            IMG_W, LEAD_IN_S, LEXICON, LEXICON_ALT, MODELS, OUT, PAUSE_S, Path, REVISED, SENTENCES, SHOTS,
+            SHOT_STYLE, SOURCES, STEPS, STYLE, STYLE_REDRAW, SUBTITLE, USE_REVISED,
             TAIL_S, TITLE, VID_H, VID_W, VOICES, WORK, XFADE_S, ZOOM, os)
 
 
@@ -628,17 +663,27 @@ def _(LEXICON_ALT, SENTENCES, VOICES, error_report, lex_btn, mo, np, re, sf, syn
 
 
 @app.cell
-def _(CACHE, GGUF_FILE, HF_CACHE, IMAGE_MODE, IMG_H, IMG_W, Image, MODELS, SHOTS, STEPS, STYLE, key_of,
+def _(CACHE, GGUF_FILE, HF_CACHE, IMAGE_MODE, IMG_H, IMG_W, Image, MODELS, SHOTS, SHOT_STYLE, STEPS, key_of,
       log_event, mo, time, torch):
     # ---------------------------------------------------------------- image functions (Z-Image-Turbo)
+    import builtins as _builtins
     import gc
     import io
 
-    _img = {}
+    # The loaded models live in a store that survives a re-run of this cell, so editing a prompt or a seed in
+    # the settings cell does not load the model again. A different IMAGE_MODE or model revision empties it.
+    _img = _builtins.__dict__.setdefault("_avp_quick_models", {})
+    _model_tag = (IMAGE_MODE, MODELS["zimage"][1], GGUF_FILE)
+    if _img.get("tag") != _model_tag:
+        _img.clear()
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        _img["tag"] = _model_tag
     SHOT_BY_ID = {s[0]: s for s in SHOTS}
 
     def full_prompt(shot_id):
-        return f"{SHOT_BY_ID[shot_id][5].rstrip('. ')}. {STYLE}"
+        return f"{SHOT_BY_ID[shot_id][5].rstrip('. ')}. {SHOT_STYLE[shot_id]}"
 
     def _snapshot():
         from huggingface_hub import snapshot_download
@@ -795,13 +840,19 @@ def _(IMAGE_BATCHES, cands2, error_report, gallery, generate_batch, img_btn3, mo
 
 
 @app.cell
-def _(cands1, cands2, cands3, mo):
+def _(DEFAULT_PICKS, cands1, cands2, cands3, mo):
     # ---------------------------------------------------------------- 4d. pick one candidate per shot
     candidates = {**cands1, **cands2, **cands3}
-    picks_ui = mo.ui.dictionary({sid: mo.ui.radio(options=["1", "2"][: len(paths)], value="1", inline=True)
-                                 for sid, paths in candidates.items()})
-    mo.vstack([mo.md("## Chọn tranh\n\nMỗi cảnh chọn phương án 1 hoặc 2 (xem lỗi tay, mặt, chữ rác, lệch phong cách). "
-                     "Muốn vẽ lại một cảnh: đổi seed của cảnh đó trong ô cấu hình rồi chạy lại nhóm tương ứng."),
+    picks_ui = mo.ui.dictionary({
+        sid: mo.ui.radio(options=["1", "2"][: len(paths)], inline=True,
+                         value=DEFAULT_PICKS.get(sid, "1") if int(DEFAULT_PICKS.get(sid, "1")) <= len(paths) else "1")
+        for sid, paths in candidates.items()})
+    _new = [sid for sid in candidates if sid not in DEFAULT_PICKS]
+    mo.vstack([mo.md("## Chọn tranh\n\nCác cảnh đã duyệt được chọn sẵn theo DEFAULT_PICKS trong ô cấu hình. "
+                     f"Cảnh vẽ mới, cần bạn xem và chọn: **{', '.join(_new) or 'không có'}**. "
+                     "S03 là thẻ tiêu đề (dùng nền của S02) nên không có tranh để chọn.\n\n"
+                     "Muốn vẽ lại một cảnh: đổi seed của cảnh đó trong ô cấu hình rồi chạy lại nhóm tương ứng; "
+                     "model vẫn nằm trong bộ nhớ nên không tải lại."),
                picks_ui])
     return candidates, picks_ui
 
@@ -824,7 +875,7 @@ def _(AI_DISCLOSURE, CRF, FFMPEG, FONT_CAPTION, FONT_SUB, FONT_TITLE, FPS, Image
             prev_end = tl[i - 1]["end"] if i else 0.0
             if n == 0:
                 t = 0.0
-            elif sid == "TITLE":
+            elif sid == "S03":       # title card
                 gap = tl[i + 1]["start"] - s["end"]
                 t = s["end"] + min(0.25, gap / 8)
             elif phrase:
@@ -988,7 +1039,7 @@ def _(AI_DISCLOSURE, CRF, FFMPEG, FONT_CAPTION, FONT_SUB, FONT_TITLE, FPS, Image
         n_frames, half = cuts[-1], max(1, int(round(XFADE_S * FPS)) // 2)
         shots = []
         for i, (sid, _sent, _phrase, motion, _seeds, _prompt) in enumerate(SHOTS):
-            if sid == "TITLE":
+            if sid == "S03":         # title card over the S02 still
                 z = 0.04
                 cv = title_card(chosen["S02"], round(VID_W * (1 + z) / 2) * 2, round(VID_H * (1 + z) / 2) * 2)
             else:
