@@ -3315,7 +3315,7 @@ def _(AI_DISCLOSURE, FFMPEG, FPS, MODEL_LABEL, NONCOMMERCIAL, OUT, SPEED_MODES, 
 
 
 @app.cell
-def _(CLIPS, OUT, STILLS, WORK, final, mo, notes, srt, thumb_path):
+def _(AUDIO, CLIPS, OUT, STILLS, WORK, final, mo, notes, srt, thumb_path):
     # ---------------------------------------------------------------- 8. downloads
     import io as _io
     import zipfile as _zf
@@ -3328,7 +3328,8 @@ def _(CLIPS, OUT, STILLS, WORK, final, mo, notes, srt, thumb_path):
                     z.write(p, p.name)
             for p in sorted(STILLS.glob("*.png")):
                 z.write(p, f"stills/{p.name}")
-            for name in ("run_log.jsonl", "narration.json", "last_error.txt", "redraws.json", "clip_redo.json"):
+            for name in ("run_log.jsonl", "narration.json", "narration_voxcpm.json", "h3_prompts.json",
+                         "last_error.txt", "redraws.json", "clip_redo.json"):
                 if (WORK / name).exists():
                     z.write(WORK / name, name)
         return buf.getvalue()
@@ -3339,6 +3340,11 @@ def _(CLIPS, OUT, STILLS, WORK, final, mo, notes, srt, thumb_path):
             for p in sorted(CLIPS.glob("*.mp4")):
                 if not p.name.endswith(".part.mp4"):
                     z.write(p, f"clips/{p.name}")
+            for p in sorted(CLIPS.glob("*.wav")):                     # the scene sound of the H3 clips
+                z.write(p, f"clips/{p.name}")
+            for p in sorted((AUDIO / "score").glob("sec*.wav")):      # the composed music cues
+                if not p.name.endswith(".preview.wav"):
+                    z.write(p, f"score/{p.name}")
         return buf.getvalue()
 
     _items = []
@@ -3348,8 +3354,12 @@ def _(CLIPS, OUT, STILLS, WORK, final, mo, notes, srt, thumb_path):
     for _p, _m in ((srt, "text/plain"), (thumb_path, "image/jpeg"), (notes, "text/markdown")):
         if _p.exists():
             _items.append(mo.download(data=_p.read_bytes(), filename=_p.name, mimetype=_m, label=_p.name))
+    for _n in ("narration.json", "narration_voxcpm.json"):         # real line timings, for the studio frontend
+        if (WORK / _n).exists():
+            _items.append(mo.download(data=(WORK / _n).read_bytes(), filename=_n, mimetype="application/json",
+                                      label=_n))
     _items.append(mo.download(data=_zip, filename="A001_v2_stills_logs.zip", label="Tranh + nhật ký (zip)"))
-    _items.append(mo.download(data=_zip_clips, filename="A001_v2_clips.zip", label="Tất cả clip (zip)"))
+    _items.append(mo.download(data=_zip_clips, filename="A001_v2_clips.zip", label="Tất cả clip + tiếng cảnh + nhạc (zip)"))
     mo.vstack([mo.md("## 8. Tải về\n\nTải video, phụ đề, ảnh bìa và ghi chú đăng YouTube về máy **trước khi tắt "
                      "phiên** (file lớn hơn 1 GB bị xóa khi phiên kết thúc)."),
                mo.hstack(_items, wrap=True)])
