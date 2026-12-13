@@ -42,7 +42,7 @@ NOTEBOOK = ROOT / "notebooks" / "molab_clips_A.py"
 if not NOTEBOOK.exists():                  # the public repo keeps the notebook beside this file
     NOTEBOOK = ROOT / "molab_clips_A.py"
 CONFIG = Path(os.environ.get("AVP_STUDIO_CONFIG", ROOT / "studio_config.json"))
-VERSION = "3.0"
+VERSION = "3.1"
 FPS = 24
 PACKAGE_MARK = 'FILM_PACKAGE_B64 = ""   # AVP:FILM_PACKAGE'
 RESULT_ZIP = re.compile(r"^([A-Za-z0-9]{1,12})_ket_qua[^/\\]*\.zip$")
@@ -130,8 +130,10 @@ film.json     Kịch bản, nhân vật, cấu hình model, hàng đợi, các c
 source/       File notebook duy nhất để đưa lên molab, mỗi lần xuất một file đánh số (sNNN) và một bản *_molab.py mới nhất.
 inbox/        Gói .zip kết quả nhận về từ molab, giữ nguyên bản gốc.
 runs/         Mỗi phiên chạy trên molab là một thư mục rNNN_ngày-giờ; mỗi gói nhận về nằm trong p01, p02... Không sửa tay trong này.
-local/        Kết quả chỉnh sửa nhẹ làm trên máy này: stills/ (tranh), clips/ (clip), audio/ (bản trộn), cuts/ (đoạn tạm).
-exports/      Bản xem thử dựng trên máy này và các file đem đi đăng.
+local/        Kết quả chỉnh sửa nhẹ làm trên máy này: stills/ (tranh), clips/ (clip), audio/ (bản trộn, audio/sfx/ là
+              hiệu ứng âm thanh riêng của phim), cuts/ (đoạn tạm).
+exports/      Bản xem thử dựng trên máy này, các file đem đi đăng, và gói thư viện (MÃ_thu_vien_*.zip) để phiên molab
+              sau lấy lại những gì đã làm.
 history/      Bản sao film.json theo ngày.
 """
 
@@ -183,6 +185,7 @@ def shot_id(raw: str) -> str:
 def scan_run(run_dir: Path) -> dict:
     """Index every file of an unpacked result package by what it is. Works with or without manifest.json."""
     out = {"stills": {}, "sheets": {}, "clips": {}, "scores": {}, "stems": {}, "srt": {}, "thumbs": [],
+           "lossless": {"narration": None, "scores": {}},
            "narration": None, "narrationAudio": None, "mixAudio": None, "mixInfo": None, "final": None,
            "preview": None, "checks": None, "h3Prompts": {}, "notes": None, "log": None, "other": []}
     files = sorted(p for p in run_dir.rglob("*") if p.is_file() and p.name != "run.json")
@@ -210,6 +213,13 @@ def scan_run(run_dir: Path) -> dict:
             out["notes"] = r
         elif parent == "stems" and PAT_AUDIO.search(low):
             out["stems"][p.stem.lower()] = r
+        elif parent == "lossless":
+            # full-quality copies for the next molab session (the players use the small copies)
+            m = re.match(r"^sec(\d+)\.", low)
+            if m:
+                out["lossless"]["scores"][m.group(1)] = r
+            elif low.startswith("narration"):
+                out["lossless"]["narration"] = r
         elif parent == "sheets" and PAT_IMAGE.search(low):
             out["sheets"][p.stem.lower()] = r
         elif PAT_SHEET.match(name):
@@ -471,6 +481,10 @@ def build_index(fd: Path) -> dict:
         for k in idx[kind]:
             idx[kind][k].sort(key=lambda v: v["at"])
     idx["mix"].sort(key=lambda v: v["at"])
+    idx["sfx"] = {f.stem: {"src": rel(fd, f), "size": f.stat().st_size, "at": f.stat().st_mtime}
+                  for f in sorted((fd / "local/audio/sfx").glob("*")) if f.is_file() and PAT_AUDIO.search(f.name)}
+    lib = read_json(fd / "exports" / "thu_vien.json")
+    idx["library"] = lib if isinstance(lib, dict) and (fd / str(lib.get("src", ""))).is_file() else None
     idx["exports"] = [{"src": rel(fd, p), "size": p.stat().st_size, "at": p.stat().st_mtime}
                       for p in sorted((fd / "exports").glob("*.mp4"), key=lambda p: p.stat().st_mtime)]
     idx["sources"] = [{"src": rel(fd, p), "size": p.stat().st_size, "at": p.stat().st_mtime}
@@ -532,6 +546,8 @@ def make_source(code: str, body: dict) -> dict:
                 zf.writestr(f"stills/{item['id']}.jpg", data, compress_type=zipfile.ZIP_STORED)
             elif item.get("kind") == "narration":
                 zf.writestr("narration.json", data)
+            elif item.get("kind") == "sfx" and re.fullmatch(r"[a-z0-9_]{1,24}", str(item.get("id") or "")):
+                zf.writestr(f"sfx/{item['id']}{src.suffix.lower()}", data, compress_type=zipfile.ZIP_STORED)
             else:
                 continue
             attached.append(item.get("id"))
@@ -579,6 +595,39 @@ def run_ff(args: list[str], timeout: int = 1800) -> None:
                        text=True, encoding="utf-8", errors="replace", timeout=timeout, creationflags=flags)
     if r.returncode != 0:
         raise RuntimeError("ffmpeg: " + (r.stderr or "").strip()[-600:])
+
+
+def ff_text(args: list[str], timeout: int = 1800) -> str:
+    """Run ffmpeg and return what it printed: the filters that measure (loudnorm, volumedetect) report there."""
+    ff = ffmpeg_exe()
+    if not ff:
+        raise RuntimeError("Máy này chưa có ffmpeg (gói imageio-ffmpeg trong .venv).")
+    flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    r = subprocess.run([ff, "-hide_banner", "-nostdin", "-nostats", "-y", *args], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=timeout, creationflags=flags)
+    if r.returncode != 0:
+        raise RuntimeError("ffmpeg: " + (r.stderr or "").strip()[-600:])
+    return r.stderr or ""
+
+
+LOUDNORM = "loudnorm=I={i:.1f}:TP=-1.5:LRA=11"
+
+
+def loud_json(text: str) -> dict | None:
+    """The figures loudnorm printed with print_format=json, as numbers. None when the sound was silent or too short."""
+    a, b = text.rfind("{"), text.rfind("}")
+    try:
+        j = json.loads(text[a:b + 1])
+        out = {"I": float(j["input_i"]), "TP": float(j["input_tp"]), "LRA": float(j["input_lra"]),
+               "thresh": float(j["input_thresh"]), "offset": float(j["target_offset"]),
+               "out_I": float(j["output_i"]), "out_TP": float(j["output_tp"]), "out_LRA": float(j["output_lra"])}
+    except Exception:
+        return None
+    return out if all(v == v and abs(v) != float("inf") for v in out.values()) else None
+
+
+def loud_of(path: Path) -> dict | None:
+    return loud_json(ff_text(["-i", str(path), "-vn", "-af", LOUDNORM.format(i=-14) + ":print_format=json", "-f", "null", "-"]))
 
 
 def probe(path: Path) -> dict:
@@ -801,7 +850,30 @@ def upload_still(fd: Path, sid: str, data: bytes, name: str) -> dict:
     return {"id": sid, "src": rel(fd, out), "size": list(im.size)}
 
 
+def upload_sfx(fd: Path, sid: str, data: bytes, name: str) -> dict:
+    """A sound effect of the film's own. It is placed by the mixer on molab at the lines that name it."""
+    sid = re.sub(r"[^a-z0-9_]+", "_", fold(sid).lower()).strip("_")[:24]
+    ext = (Path(name).suffix or ".wav").lower()
+    if not sid:
+        raise ValueError("Hiệu ứng cần một tên ngắn (chữ thường, số, gạch dưới).")
+    if ext not in (".mp3", ".wav", ".m4a", ".ogg", ".flac"):
+        raise ValueError("Chỉ nhận file âm thanh .mp3, .wav, .m4a, .ogg, .flac.")
+    if len(data) > 4 << 20:
+        raise ValueError("File hiệu ứng lớn hơn 4 MB. Nó đi trong file nguồn, nên hãy cắt còn vài giây (bản mixer chỉ dùng 15 giây đầu).")
+    folder = fd / "local/audio/sfx"
+    folder.mkdir(parents=True, exist_ok=True)
+    for old in folder.glob(f"{sid}.*"):
+        old.unlink(missing_ok=True)
+    out = folder / f"{sid}{ext}"
+    out.write_bytes(data)
+    return {"id": sid, "src": rel(fd, out), "name": name, "size": len(data)}
+
+
 def drop_local(fd: Path, kind: str, aid: str) -> dict:
+    if kind == "sfx":
+        for q in (fd / "local/audio/sfx").glob(re.sub(r"[^a-z0-9_]+", "", str(aid).lower()) + ".*"):
+            q.unlink(missing_ok=True)
+        return {"ok": True}
     if kind == "mix":
         for p in list((fd / "local/audio").glob("mix_*.m4a")) + [fd / "local/audio/mix.json"]:
             p.unlink(missing_ok=True)
@@ -813,42 +885,266 @@ def drop_local(fd: Path, kind: str, aid: str) -> dict:
     return {"ok": True}
 
 
+def inside(fd: Path, src) -> Path | None:
+    """A file named by the page, only if it really is inside the film's folder."""
+    if not src:
+        return None
+    q = (fd / str(src)).resolve()
+    return q if q.is_file() and fd.resolve() in q.parents else None
+
+
+def scene_track(fd: Path, segs: list, total_frames: int, job: dict) -> tuple[Path | None, int]:
+    """The sound that came with the clips now in use, laid on the film's timeline: one piece per clip, exactly as
+    long as its slot (2000 samples per frame at 48 kHz), each brought to a level set by the story intensity of its
+    shot (2 dB per step), short fades at both ends, silence where a slot has no clip sound. Returns (file, clips)."""
+    cache = fd / "local/audio/scene"
+    cache.mkdir(parents=True, exist_ok=True)
+    names, cursor, used, keep = [], 0, 0, set()
+
+    def gap(frames: int) -> None:
+        f = cache / f"gap_{frames}.wav"
+        if not f.exists():
+            run_ff(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", f"{frames / FPS:.6f}", "-c:a", "pcm_s16le", str(f)])
+        names.append(f.name)
+
+    rows = sorted(segs, key=lambda x: int(x.get("startFrame") or 0))
+    for n, x in enumerate(rows):
+        start, frames = int(x.get("startFrame") or 0), max(1, int(x.get("frames") or 1))
+        if start < cursor:                              # slots never overlap; a late start gives up its head
+            frames, start = frames - (cursor - start), cursor
+        if frames <= 0:
+            continue
+        if start > cursor:
+            gap(start - cursor)
+        cursor = start + frames
+        src = inside(fd, x.get("audio"))
+        if not src:
+            video = inside(fd, x.get("video"))
+            src = video if video and probe(video)["audio"] else None
+        if not src:
+            gap(frames)
+            continue
+        inten = max(1, min(5, int(x.get("int") or 3)))
+        f = cache / f"seg_{recipe_key(str(src), src.stat().st_mtime_ns, frames, inten)}.wav"
+        if not f.exists():
+            job["msg"], job["progress"] = f"Đang lấy tiếng của clip {x.get('id', n + 1)} ({n + 1}/{len(rows)})", round(0.7 * n / len(rows), 3)
+            dur = frames / FPS
+            m = re.search(r"mean_volume:\s*(-?[\d.]+) dB", ff_text(["-t", f"{dur:.4f}", "-i", str(src), "-vn", "-af", "volumedetect", "-f", "null", "-"]))
+            mean = float(m.group(1)) if m else -91.0
+            if mean < -70:                              # a clip whose sound is silence
+                gap(frames)
+                continue
+            gain = max(-30.0, min(30.0, (-30.0 + 2.0 * (inten - 3)) - mean))
+            fade = min(0.3, dur / 3)
+            run_ff(["-i", str(src), "-vn", "-af",
+                    f"aresample=48000,aformat=sample_fmts=s16:channel_layouts=stereo,volume={gain:.2f}dB,"
+                    f"afade=t=in:st=0:d=0.04,afade=t=out:st={dur - fade:.4f}:d={fade:.4f},"
+                    f"apad=whole_len={frames * 2000},atrim=end_sample={frames * 2000}", "-c:a", "pcm_s16le", str(f)])
+        names.append(f.name)
+        keep.add(f.name)
+        used += 1
+    if total_frames > cursor:
+        gap(total_frames - cursor)
+    if not used:
+        return None, 0
+    lst = cache / "concat.txt"
+    lst.write_text("".join(f"file '{n}'\n" for n in names), encoding="utf-8")
+    out = cache / "scene.wav"
+    job["msg"], job["progress"] = "Đang nối tiếng cảnh", 0.72
+    run_ff(["-f", "concat", "-safe", "0", "-i", str(lst), "-c:a", "pcm_s16le", str(out)])
+    for old in cache.glob("seg_*.wav"):
+        if old.name not in keep and time.time() - old.stat().st_mtime > 7 * 86400:
+            old.unlink(missing_ok=True)
+    return out, used
+
+
 def remix(fd: Path, body: dict, job: dict) -> dict:
-    """A new mix from the stems of the last molab run: voice, music, effects at the levels chosen here, to -14 LUFS."""
+    """A new mix on this machine from the separate tracks of the last molab run: voice, music, effects and the sound
+    of the scenes, at the levels chosen here, measured and brought to the target loudness in two passes. The scene
+    track can be laid again from the clips now in use, so new takes and edited clips are heard without molab."""
     r = dict(body.get("recipe") or {})
-    stems = {k: (fd / v).resolve() for k, v in (body.get("stems") or {}).items()}
-    order = [k for k in ("voice", "music", "effects") if k in stems and stems[k].is_file()
-             and fd.resolve() in stems[k].parents]
-    if "voice" not in order:
+    stems = {k: inside(fd, v) for k, v in (body.get("stems") or {}).items()}
+    stems = {k: v for k, v in stems.items() if v}
+    if "voice" not in stems:
         raise ValueError("Chưa có rãnh giọng kể riêng (stems) từ molab: chạy lại bước âm thanh rồi nhận gói về.")
-    music_file = (fd / str(r["musicFile"])).resolve() if r.get("musicFile") else None
-    if music_file and music_file.is_file() and fd.resolve() in music_file.parents:
+    music_file = inside(fd, r.get("musicFile"))
+    if music_file:
         stems["music"] = music_file
-        if "music" not in order:
-            order.insert(1, "music")
-    args, parts = [], []
+    scene_gain, rebuilt = 0.0, 0
+    segs = (body.get("scene") or {}).get("segments") if r.get("rebuildScene") else None
+    if segs:
+        if "scene" not in stems:
+            raise ValueError("Các rãnh này là của gói kiểu cũ: tiếng cảnh nằm chung rãnh với hiệu ứng nên không thay riêng được. "
+                             "Chạy bước âm thanh trên molab một lần bằng notebook mới, rồi dựng lại tiếng cảnh ở đây.")
+        job["msg"] = "Đang đo giọng kể"
+        voice = loud_of(stems["voice"])
+        track, rebuilt = scene_track(fd, segs, int((body.get("scene") or {}).get("totalFrames") or 0), job)
+        if track:
+            now = loud_of(track)
+            if voice and now:                       # the mixer on molab keeps the scene sound 17 LU under the voice
+                scene_gain = (voice["I"] - 17.0) - now["I"]
+            stems["scene"] = track
+    order = [k for k in ("voice", "music", "effects", "scene") if k in stems]
+    args, parts, label = [], [], {}
     for n, k in enumerate(order):
         args += ["-i", str(stems[k])]
-        gain = num(r, k, 0, -40, 12)
-        chain = f"[{n}:a]aresample=48000,volume={gain:.1f}dB"
+        gain = num(r, k, 0, -40, 12) + (scene_gain if k == "scene" and rebuilt else 0.0)
+        chain = f"[{n}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume={gain:.2f}dB"
         if k == "music" and num(r, "musicFade", 0, 0, 10) > 0:
             chain += f",afade=t=in:st=0:d={num(r, 'musicFade', 0, 0, 10):.2f}"
         if r.get("mute_" + k):
             chain += ",volume=0"
         parts.append(chain + f"[s{n}]")
-    mix = "".join(f"[s{n}]" for n in range(len(order)))
+        label[k] = f"[s{n}]"
+    if r.get("duck") and "music" in label:
+        # the music gives way while the voice speaks (for a music file of your own, which nobody has balanced yet)
+        parts.append(f"{label['voice']}asplit=2[vmain][vkey]")
+        parts.append(f"{label['music']}[vkey]sidechaincompress=threshold=0.04:ratio=5:attack=15:release=400[mduck]")
+        label["voice"], label["music"] = "[vmain]", "[mduck]"
+    parts.append("".join(label[k] for k in order) + f"amix=inputs={len(order)}:normalize=0:duration=first[m]")
     target = num(r, "target", -14, -24, -9)
-    parts.append(f"{mix}amix=inputs={len(order)}:normalize=0:duration=first,loudnorm=I={target:.1f}:TP=-1.5:LRA=11[o]")
-    out = fd / "local/audio" / f"mix_{recipe_key(r, sorted(str(s) for s in stems.values()))}.m4a"
-    job["msg"] = "Đang trộn lại âm thanh"
-    run_ff([*args, "-filter_complex", ";".join(parts), "-map", "[o]", "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
-            "-movflags", "+faststart", str(out)])
+    out = fd / "local/audio" / f"mix_{recipe_key(r, sorted(str(v) for v in stems.values()), [v.stat().st_mtime_ns for v in stems.values()])}.m4a"
+    ln = LOUDNORM.format(i=target)
+    job["msg"], job["progress"] = "Đang đo bản trộn", 0.78
+    first = loud_json(ff_text([*args, "-filter_complex", ";".join(parts + [f"[m]{ln}:print_format=json[o]"]), "-map", "[o]", "-f", "null", "-"]))
+    if first:
+        ln += (f":measured_I={first['I']}:measured_TP={first['TP']}:measured_LRA={first['LRA']}"
+               f":measured_thresh={first['thresh']}:offset={first['offset']}:linear=true")
+    job["msg"], job["progress"] = "Đang trộn lại âm thanh", 0.88
+    done = loud_json(ff_text([*args, "-filter_complex", ";".join(parts + [f"[m]{ln}:print_format=json[o]"]), "-map", "[o]", "-c:a", "aac",
+                              "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", str(out)]))
     for old in (fd / "local/audio").glob("mix_*.m4a"):
         if old != out:
             old.unlink(missing_ok=True)
-    info = {"loudness_target": target, "tracks": order, "note": "loudnorm một lượt: sai số khoảng 1 LU so với đích"}
+    info = {"loudness_target": target, "tracks": order, "sceneRebuilt": rebuilt, "twoPass": bool(first),
+            "loudness": {"I": done["out_I"], "TP": done["out_TP"], "LRA": done["out_LRA"]} if done else None,
+            "note": "đo trước rồi chỉnh (hai lượt)" if first else "một lượt: sai số khoảng 1 LU so với đích"}
     write_json(fd / "local/audio/mix.json", {"out": rel(fd, out), "recipe": r, "info": info, "at": time.time()})
-    return {"src": rel(fd, out)}
+    return {"src": rel(fd, out), "loudness": info["loudness"], "sceneRebuilt": rebuilt}
+
+
+# ------------------------------------------------------------------------------------------------ the library pack
+VIDEO_MODEL = {"pika768": "pika_h3", "pika480": "pika_h3", "pikaref480": "pika_ref", "pikaref768": "pika_ref",
+               "h3base": "h3", "wan5b": "wan5b"}
+
+
+def part_dir(fd: Path, src) -> Path | None:
+    """runs/<run>/<part>/... -> the folder of that package."""
+    bits = Path(str(src or "")).parts
+    return fd / bits[0] / bits[1] / bits[2] if len(bits) > 3 and bits[0] == "runs" else None
+
+
+def make_library(fd: Path, body: dict, job: dict) -> dict:
+    """One zip with the versions in use of everything this film has: start frames, character sheets, clips with
+    their sound (also the ones edited on this machine), music, the narration. Step 0e of the notebook unpacks it at
+    the start of a molab session, so that session makes only what is new. Same layout as a result package."""
+    code = fd.name.split("_", 1)[0]
+    items = body.get("items") or {}
+    mf = {"schema": "avp.studio.library.v1", "projectCode": code, "madeAt": time.strftime("%Y-%m-%dT%H:%M:%S"),
+          "settings": body.get("settings") or {}, "stills": {}, "sheets": {}, "clips": {}, "scores": {},
+          "lossless": {"scores": {}}, "h3Prompts": {}}
+    out = fd / "exports" / f"{code}_thu_vien_{time.strftime('%Y%m%d-%H%M%S')}.zip"
+    tmp = out.with_suffix(".part")
+    todo = sum(len(items.get(k) or {}) for k in ("stills", "sheets", "clips", "scores")) or 1
+    done = 0
+
+    def step(what: str) -> None:
+        nonlocal done
+        done += 1
+        job["msg"], job["progress"] = f"Đang đóng gói {what} ({done}/{todo})", round(0.9 * done / todo, 3)
+
+    prompts = {}
+    for r in runs_of(fd):
+        for part in r["parts"]:
+            prompts.update((part.get("index") or {}).get("h3Prompts") or {})
+    try:
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as zf:
+            for kind, pref in (("stills", "stills/"), ("sheets", "sheets/")):
+                for key, src in (items.get(kind) or {}).items():
+                    f = inside(fd, src)
+                    if not f or not re.fullmatch(r"[A-Za-z0-9]{1,24}", str(key)):
+                        continue
+                    step("tranh " + key)
+                    data = to_jpeg(f, 95)
+                    name = f"{pref}{key}.jpg" if data else f"{pref}{key}{f.suffix.lower()}"
+                    zf.writestr(name, data or f.read_bytes())
+                    mf[kind][key] = name
+            for uid, e in (items.get("clips") or {}).items():
+                video = inside(fd, (e or {}).get("src"))
+                if not video or not re.fullmatch(r"[A-Za-z0-9\-]{1,24}", str(uid)):
+                    continue
+                step("clip " + uid)
+                vname = f"clips/{uid}{video.suffix.lower()}"
+                zf.write(video, vname)
+                local = str(e.get("src", "")).startswith("local/")
+                audio, aname = inside(fd, e.get("audio")), None
+                if audio:
+                    aname = f"clips/{uid}{audio.suffix.lower()}"
+                    zf.write(audio, aname)
+                elif local and probe(video)["audio"]:
+                    aname = vname                    # a clip edited here carries its sound inside the video file
+                pd = part_dir(fd, e.get("from") if local else e.get("src"))
+                model = VIDEO_MODEL.get(str(((read_json(pd / "manifest.json", {}) or {}).get("settings") or {}).get("video") or ""), "") if pd else ""
+                mf["clips"][uid] = {"video": vname, "audio": aname, "model": model, "edited": local}
+                if isinstance(prompts.get(uid), dict):
+                    mf["h3Prompts"][uid] = prompts[uid]
+            for sec, src in (items.get("scores") or {}).items():
+                f = inside(fd, src)
+                if not f or not str(sec).isdigit():
+                    continue
+                step("nhạc phần " + str(sec))
+                name = f"score/sec{sec}{f.suffix.lower()}"
+                zf.write(f, name)
+                mf["scores"][str(sec)] = name
+                pd = part_dir(fd, src)
+                full = next(iter(sorted((pd / "lossless").glob(f"sec{sec}.*"))), None) if pd else None
+                if full:
+                    zf.write(full, f"lossless/{full.name}")
+                    mf["lossless"]["scores"][str(sec)] = f"lossless/{full.name}"
+            # the narration: its timing file and its sound must be of the same package
+            for r in reversed(runs_of(fd)):
+                for part in reversed(r["parts"]):
+                    i, base = part.get("index") or {}, fd / "runs" / r["dir"] / part["id"]
+                    full = (i.get("lossless") or {}).get("narration")
+                    if i.get("narration") and (i.get("narrationAudio") or full) and "narration" not in mf:
+                        zf.write(base / i["narration"], "narration.json")
+                        mf["narration"] = "narration.json"
+                        if i.get("narrationAudio"):
+                            mf["narrationAudio"] = "audio/" + Path(i["narrationAudio"]).name
+                            zf.write(base / i["narrationAudio"], mf["narrationAudio"])
+                        if full:
+                            mf["lossless"]["narration"] = "lossless/" + Path(full).name
+                            zf.write(base / full, mf["lossless"]["narration"])
+            zf.writestr("manifest.json", json.dumps(mf, ensure_ascii=False, indent=1))
+        tmp.replace(out)
+    finally:
+        tmp.unlink(missing_ok=True)
+    counts = {k: len(mf[k]) for k in ("stills", "sheets", "clips", "scores")} | {"narration": "narration" in mf}
+    synced, why = "", ""
+    sync = Path(CFG["sync_dir"]) if CFG.get("sync_dir") else None
+    if sync and sync.is_dir():
+        job["msg"], job["progress"] = "Đang chép gói sang thư mục đồng bộ", 0.93
+        dest = sync / code / "library"
+        try:
+            dest.mkdir(parents=True, exist_ok=True)
+            part = dest / (out.name + ".part")
+            shutil.copyfile(out, part)
+            part.replace(dest / out.name)
+            synced = str(dest / out.name)
+        except OSError as exc:
+            why = f"{type(exc).__name__}: {exc}"
+    else:
+        why = "chưa đặt thư mục đồng bộ" if not sync else "không thấy thư mục đồng bộ trên máy"
+    # only the newest pack is of use (the notebook reads the newest one): older ones this studio wrote are removed
+    olds = [q for q in (fd / "exports").glob(f"{code}_thu_vien_*.zip") if q != out]
+    if synced:
+        olds += [q for q in (sync / code / "library").glob(f"{code}_thu_vien_*.zip") if q.name != out.name]
+    for q in olds:
+        q.unlink(missing_ok=True)
+    info = {"src": rel(fd, out), "name": out.name, "size": out.stat().st_size, "at": time.time(), "counts": counts,
+            "synced": synced, "notSynced": why}
+    write_json(fd / "exports" / "thu_vien.json", info)
+    return info
 
 
 def upload_music(fd: Path, data: bytes, name: str) -> dict:
@@ -916,7 +1212,7 @@ def assemble(fd: Path, body: dict, job: dict) -> dict:
     return {"src": rel(fd, out), "shots": len(segs), "withClip": sum(1 for s in segs if s.get("video")), "height": h}
 
 
-JOB_KINDS = {"clip": edit_clip, "still": edit_still, "remix": remix, "assemble": assemble}
+JOB_KINDS = {"clip": edit_clip, "still": edit_still, "remix": remix, "assemble": assemble, "library": make_library}
 
 
 def start_job(code: str, kind: str, body: dict) -> dict:
@@ -940,7 +1236,7 @@ def worker() -> None:
             job["result"] = JOB_KINDS[job["kind"]](ensure_film(job["film"]), body, job)
             job.update(status="done", progress=1, msg="Xong", took=round(time.time() - t0, 1))
             note(job["film"], {"clip": "Đã chỉnh clip ", "still": "Đã chỉnh tranh ", "remix": "Đã trộn lại âm thanh",
-                               "assemble": "Đã dựng bản xem thử"}[job["kind"]] + job["target"] + f" ({job['took']} giây)")
+                               "assemble": "Đã dựng bản xem thử", "library": "Đã ghi gói thư viện"}[job["kind"]] + job["target"] + f" ({job['took']} giây)")
         except Exception as exc:
             job.update(status="error", msg=str(exc)[-500:], took=round(time.time() - t0, 1))
             note(job["film"], "Lỗi khi chạy trên máy này: " + str(exc)[-200:], "error")
@@ -1189,7 +1485,7 @@ class Handler(BaseHTTPRequestHandler):
             if not m:
                 return self._json({"error": "Không có đường dẫn này."}, 404)
             code, action = clean_code(m.group(1)), m.group(2) or "save"
-            if action in ("ingest", "upload-still", "upload-music"):
+            if action in ("ingest", "upload-still", "upload-music", "upload-sfx"):
                 data, name = self._body(), (q.get("name") or ["upload"])[0]
                 fd = ensure_film(code)
                 if action == "ingest":
@@ -1203,6 +1499,10 @@ class Handler(BaseHTTPRequestHandler):
                     res = upload_still(fd, (q.get("id") or [""])[0], data, name)
                     note(code, f"Đã thay tranh {res['id']} bằng file {name}")
                     return self._json(res)
+                if action == "upload-sfx":
+                    res = upload_sfx(fd, (q.get("id") or [""])[0], data, name)
+                    note(code, f"Đã nhận hiệu ứng {res['id']} ({name})")
+                    return self._json(res)
                 res = upload_music(fd, data, name)
                 note(code, f"Đã nhận file nhạc {name}")
                 return self._json(res)
@@ -1215,7 +1515,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(start_job(code, str(body.get("kind")), body))
             if action == "drop-local":
                 res = drop_local(ensure_film(code), str(body.get("kind")), str(body.get("id")))
-                note(code, f"Đã bỏ bản chỉnh trên máy của {body.get('id')}")
+                note(code, (f"Đã bỏ file hiệu ứng {body.get('id')}" if body.get("kind") == "sfx"
+                            else f"Đã bỏ bản chỉnh trên máy của {body.get('id')}"))
                 return self._json(res)
             if action == "reveal":
                 # open one of the film's own folders in the file manager of this machine

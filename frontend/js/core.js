@@ -49,7 +49,7 @@
  ] },
     finish: { label: "Hoàn thiện hình", options: [
       { id: "bicubic", name: "Phóng 768p lên 1080p + làm nét nhẹ", note: "Đang dùng", lic: "open", licName: "Tự làm" },
-      { id: "sr", name: "Model tăng nét (sắp có)", note: "Chưa tích hợp", lic: "", licName: "", soon: true } ] },
+      { id: "sr", name: "Kandinsky 6 VSR 2.0 (model tăng nét)", note: "Vẽ lại chi tiết ở 1080p cho từng clip. Tải thêm 17 GB, chậm, có thể thêm chi tiết lạ vào tranh vẽ. Chưa chạy thử", lic: "open", licName: "MIT" } ] },
   };
   A.DEFAULT_SETTINGS = { voice: "kokoro", still: "zimage", video: "pika768", staging: "shot", director: "on",
     music: "music3", finish: "bicubic" };
@@ -262,7 +262,13 @@
       lastLineWords: words(p.lines[n - 1].text), sections, measured: p.measured };
   };
   // ---- what belongs to one film: its own words for effects, its test shots, its music briefs, its package block
-  A.sfxName = (p, id) => ((p && p.sfxNames) || {})[id] || A.SFX[id] || id;
+  const ownFx = (p) => ((p && p.production) || {}).sfx || [];
+  A.sfxName = (p, id) => (ownFx(p).find((e) => e.id === id) || {}).name || ((p && p.sfxNames) || {})[id] || A.SFX[id] || id;
+  // every effect a line of this film can name: the film's own first, then the ones the mixer synthesises itself
+  A.sfxList = (p) => ownFx(p).map((e) => [e.id, e.name || e.id]).concat(Object.keys(A.SFX).filter((k) => !ownFx(p).some((e) => e.id === k)).map((k) => [k, A.SFX[k]]));
+  // the background sound under each section (synthesised by the mixer on molab)
+  A.AMBIENCE = { none: "Không có", outdoor: "Ngoài trời", rain: "Mưa", wind: "Gió", indoor: "Trong nhà" };
+  A.ambienceOf = (p, sec) => { const own = ((p.production || {}).ambience || {})[sec]; return A.AMBIENCE[own] ? own : (A.isBuiltin(p.id) ? ([1, 4, 7].includes(+sec) ? "rain" : "outdoor") : "none"); };
   A.setFilm = function (patch) {                // edit film-level fields (title, style, production...)
     const id = A.state.projectId;
     if (A.isBuiltin(id)) {
@@ -344,7 +350,7 @@
     async assets(projectId) { return { stills: {}, clips: {}, narration: null, mix: null, final: null }; },
   };
   A.JOB_KINDS = { narration: "Giọng kể", still: "Vẽ tranh", clip: "Tạo clip", director: "Viết kịch bản clip",
-    mix: "Trộn âm thanh", render: "Dựng phim", checks: "Kiểm tra tự động" };
+    score: "Soạn lại nhạc", mix: "Trộn âm thanh", render: "Dựng phim", checks: "Kiểm tra tự động" };
   A.queue = function (kind, target, note) {
     const job = { id: "j" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), project: A.state.projectId,
       kind, target: target || "", note: note || "", at: Date.now(), status: "waiting" };

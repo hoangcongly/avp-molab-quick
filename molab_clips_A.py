@@ -115,7 +115,8 @@ def _(mo):
     fe_run_btn = mo.ui.run_button(label="▶ Chạy trọn gói hàng đợi từ Frontend", kind="success")
     ship_btn = mo.ui.run_button(label="Đóng gói phần mới và gửi về máy", kind="neutral")
     drive_btn = mo.ui.run_button(label="Đăng nhập Google Drive cho phiên này", kind="neutral")
-    return clear_fe_btn, drive_btn, fe_run_btn, frontend_file, ship_btn
+    restore_btn = mo.ui.run_button(label="Lấy lại kết quả của các phiên trước", kind="neutral")
+    return clear_fe_btn, drive_btn, fe_run_btn, frontend_file, restore_btn, ship_btn
 
 
 @app.cell
@@ -312,6 +313,7 @@ def _(BASE_CHARACTERS, BASE_DISSOLVE, BASE_LEXICON, BASE_LINES, BASE_NEGATIVE, B
         DISSOLVE = BASE_DISSOLVE if _is_base else tuple(sorted({_ln["sec"] for _ln in LINES}))
 
     _ttext = str(_prod.get("thumbText") or "").strip()
+    _score_ids = sorted({int(_x) for _x in (_tp.get("scoreIds") or []) if str(_x).strip().lstrip("-").isdigit()})
     if "\n" in _ttext or "|" in _ttext:
         _tl = [_x.strip() for _x in _fre.split(r"[\n|]", _ttext, maxsplit=1)]
     elif " " in _ttext and len(_ttext) > 12:
@@ -323,6 +325,36 @@ def _(BASE_CHARACTERS, BASE_DISSOLVE, BASE_LEXICON, BASE_LINES, BASE_NEGATIVE, B
     _slug = _fre.sub(r"[^a-z0-9]+", "_", "".join(
         _c for _c in _ud.normalize("NFD", TITLE.replace("đ", "d").replace("Đ", "D")) if _ud.category(_c) != "Mn"
     ).lower()).strip("_")[:40] or "film"
+    # Sound effects of this film's own (files sent inside the source file): name -> file, level, offset, and the
+    # words that describe the sound to the video model.
+    _own_sfx = {}
+    _sfx_dir = WORK / "sfx_upload"
+    if _packed is not None and _bundle is _packed:
+        try:
+            _sfx_dir.mkdir(parents=True, exist_ok=True)
+            _sfx_files = {}
+            for _n in _pz.namelist():
+                if _n.startswith("sfx/") and _n.lower().endswith((".wav", ".mp3", ".m4a", ".ogg", ".flac")):
+                    _dst = _sfx_dir / _n.split("/")[-1]
+                    _raw = _pz.read(_n)
+                    if not (_dst.exists() and _dst.stat().st_size == len(_raw)):
+                        _dst.write_bytes(_raw)
+                    _sfx_files[_dst.stem] = _dst
+            for _e in (_prod.get("sfx") or []):
+                _sid = str(_e.get("id") or "").strip()
+                if _sid:
+                    _own_sfx[_sid] = {"file": str(_sfx_files[_sid]) if _sid in _sfx_files else "",
+                                      "gain": float(_e.get("gain") or 0.0), "offset": float(_e.get("offset") or 0.0),
+                                      "words": str(_e.get("words") or "").strip()}
+        except Exception as _exc:
+            _fe_err = f"Không giải nén được hiệu ứng âm thanh kèm trong gói phim: `{type(_exc).__name__}: {_exc}`."
+    _amb_kinds = ("rain", "outdoor", "wind", "indoor", "none")
+    _amb = {int(_k): str(_v) for _k, _v in (_prod.get("ambience") or {}).items()
+            if str(_k).lstrip("-").isdigit() and str(_v) in _amb_kinds}
+    for _sec in sorted({_ln["sec"] for _ln in LINES}):
+        # the built-in film is a flood story: rain in its sections 1, 4 and 7. Another film gets no background
+        # sound it did not ask for.
+        _amb.setdefault(_sec, ("rain" if _sec in (1, 4, 7) else "outdoor") if _is_base else "none")
     FILM = {
         "code": _code,
         "title": str(_proj.get("title") or ("Sơn Tinh – Thủy Tinh" if _is_base else TITLE)),
@@ -341,6 +373,11 @@ def _(BASE_CHARACTERS, BASE_DISSOLVE, BASE_LEXICON, BASE_LINES, BASE_NEGATIVE, B
         "tags": str(_prod.get("tags") or "").strip(),
         "fact_check": str(_prod.get("factCheck") or "").strip(),
         "attached_stills": sorted(_pkg_stills),
+        "clip_look": str(_prod.get("clipLook") or "").strip(),
+        "ambience": _amb,
+        "ambience_words": {int(_k): str(_v).strip() for _k, _v in (_prod.get("ambienceWords") or {}).items()
+                           if str(_k).lstrip("-").isdigit() and str(_v).strip()},
+        "sfx": _own_sfx,
     }
 
     FRONTEND_CFG = {
@@ -355,6 +392,7 @@ def _(BASE_CHARACTERS, BASE_DISSOLVE, BASE_LEXICON, BASE_LINES, BASE_NEGATIVE, B
             "scene_label": _scene_labels.get(_st.get("staging"), _scene_labels["shot"]),
             "director": _st.get("director", "on") != "off",
             "music_label": _music_labels.get(_st.get("music"), _music_labels["music3"]),
+            "upscale": _st.get("finish") == "sr",
             "redraw_text": _redraw_default,
             "redo_text": _redo_default,
         },
@@ -370,6 +408,8 @@ def _(BASE_CHARACTERS, BASE_DISSOLVE, BASE_LEXICON, BASE_LINES, BASE_NEGATIVE, B
             "director_ids": _dir_ids,
             "want_mix": bool(_tp.get("wantMix", False)),
             "want_render": bool(_tp.get("wantRender", False)),
+            "want_upscale": bool(_tp.get("wantUpscale", False)),
+            "score_ids": _score_ids,
             # which take comes next for assets the studio already holds (the counters here die with the session)
             "redo": _tp.get("redo") if isinstance(_tp.get("redo"), dict) else {},
         },
@@ -390,8 +430,12 @@ def _(BASE_CHARACTERS, BASE_DISSOLVE, BASE_LEXICON, BASE_LINES, BASE_NEGATIVE, B
             _q_bits.append(f"tạo {len(_clip_ids)} clip (`{', '.join(_clip_ids[:8])}{'…' if len(_clip_ids) > 8 else ''}`)")
         if _dir_ids:
             _q_bits.append(f"viết lại kịch bản clip (`{', '.join(_dir_ids[:8])}`)")
+        if _score_ids:
+            _q_bits.append(f"soạn lại nhạc phần {', '.join(str(_x) for _x in _score_ids)}")
         if _p["want_mix"]:
             _q_bits.append("trộn âm thanh")
+        if _p["want_upscale"]:
+            _q_bits.append("tăng nét clip bằng model")
         if _p["want_render"]:
             _q_bits.append("dựng video cuối")
         _notes_n = sum(1 for v in _shot_notes.values() if (v or {}).get("note"))
@@ -427,8 +471,9 @@ def _(FRONTEND_CFG, fe_run_btn, mo):
     # ---------------------------------------------------------------- 0c. one-click trigger for frontend queue
     if FRONTEND_CFG["active"]:
         _fe_out = mo.vstack([
-            mo.md("Bấm nút bên dưới để chạy lần lượt đúng các mục trong hàng đợi từ Frontend "
-                  "(tự tạo giọng đọc nếu chưa có, chỉ vẽ tranh cho các cảnh cần test, rồi tạo đúng các clip đã xếp hàng):"),
+            mo.md("Bấm nút bên dưới để chạy lần lượt đúng các mục trong hàng đợi từ Frontend: tạo giọng đọc nếu chưa "
+                  "có, vẽ các tranh cần, tạo các clip đã xếp hàng, rồi soạn nhạc, trộn âm thanh, tăng nét và dựng "
+                  "bản 1080p nếu hàng đợi có các bước đó. Phiên mới mà phim đã có kết quả cũ: bấm nút ở ô **0e** trước."),
             fe_run_btn,
         ])
     else:
@@ -476,6 +521,9 @@ def _():
         # music: MiniMax Music 3 (MiniMax-Music3 Community License: commercial use allowed with conditions, the
         # name must be shown; about 29 GB of components, about 23 GB of VRAM, 44.1 kHz stereo, up to 360 s)
         "music3": ("MiniMaxAI/MiniMax-Music3", "1b525ccb685ae809f33027c51c351eeb5833cf72"),
+        # optional model upscaling of the finished clips to 1080p (MIT; about 17.5 GB; step 7a)
+        "k6sr": ("kandinskylab/Kandinsky-6.0-VSR-2.0-distilled2steps-Diffusers",
+                 "8e0e442f31ddb946d5249da15f4d4ab1eff3bbb4"),
     }
     # models whose licence does not allow a normal monetised worldwide upload (checked again before publishing)
     NONCOMMERCIAL = {
@@ -1179,8 +1227,10 @@ def _(WORK, mo):
 @app.cell
 def _(EVENT_HOOKS, FILM, WORK, drive_btn, gpu_line, json, mo, os, time):
     # ---------------------------------------------------------------- 0d. sync out: progress and result packages
-    # One direction only. This notebook WRITES its progress (status.json) and its result packages to storage the
-    # operator owns. It never reads commands from anywhere: every step still starts from a button on this page.
+    # This notebook WRITES its progress (status.json) and its result packages to storage the operator owns. It
+    # never reads commands from anywhere: every step still starts from a button on this page. The only thing it
+    # reads back from that storage is MEDIA (step 0e: its own earlier packages and the studio's library pack), and
+    # only when the operator presses that step's button.
     # Where to write is set once in the molab Secrets panel (.env):
     #   AVP_SYNC=gdrive:AVP_sync          a folder in the operator's own Google Drive (sign in with the button below)
     #   AVP_SYNC=hf:<user>/<dataset>      a private Hugging Face dataset (needs HF_TOKEN with write access)
@@ -1287,6 +1337,53 @@ def _(EVENT_HOOKS, FILM, WORK, drive_btn, gpu_line, json, mo, os, time):
     def sync_log():
         return list(_reg["log"])
 
+    def sync_list(prefix):
+        """[(path under the sync root, size)] of the files in one folder of the sync target, sorted by name."""
+        if _kind == "dir":
+            d = _SPath(_where) / prefix
+            return sorted((f"{prefix}/{f.name}", f.stat().st_size) for f in (d.iterdir() if d.is_dir() else [])
+                          if f.is_file() and not f.name.endswith(".part"))
+        if _kind == "hf":
+            from huggingface_hub import HfApi
+            try:
+                items = list(HfApi().list_repo_tree(_where, path_in_repo=prefix, repo_type="dataset"))
+            except Exception as exc:
+                if type(exc).__name__ in ("EntryNotFoundError", "RepositoryNotFoundError"):
+                    return []
+                raise
+            return sorted((it.path, int(it.size or 0)) for it in items if getattr(it, "size", None) is not None)
+        if _kind == "gdrive":
+            fs = _reg.get("fs")
+            if fs is None:
+                raise RuntimeError("chưa đăng nhập Google Drive trong phiên này (nút ở ô 0d)")
+            root = f"{_where}/{prefix}"
+            if not fs.exists(root):
+                return []
+            out = []
+            for it in fs.ls(root, detail=True):
+                if not isinstance(it, dict) or it.get("type") == "directory":
+                    continue
+                out.append((f"{prefix}/{str(it.get('name', '')).rstrip('/').split('/')[-1]}", int(it.get("size") or 0)))
+            return sorted(out)
+        return []
+
+    def sync_get(rel, dst):
+        """Copy one file from the sync target to `dst` on this machine's disk."""
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if _kind == "dir":
+            _shutil.copyfile(_SPath(_where) / rel, dst)
+        elif _kind == "hf":
+            from huggingface_hub import hf_hub_download
+            got = hf_hub_download(_where, rel, repo_type="dataset", local_dir=str(dst.parent / "_hf"))
+            _shutil.move(got, dst)
+        elif _kind == "gdrive":
+            fs = _reg.get("fs")
+            if fs is None:
+                raise RuntimeError("chưa đăng nhập Google Drive trong phiên này (nút ở ô 0d)")
+            fs.get(f"{_where}/{rel}", str(dst))
+        else:
+            raise RuntimeError("chưa đặt nơi đồng bộ (AVP_SYNC)")
+
     # ---- status.json: what is running, how far, how fast, what failed
     def _status():
         st = _reg.get("status")
@@ -1378,7 +1475,8 @@ def _(EVENT_HOOKS, FILM, WORK, drive_btn, gpu_line, json, mo, os, time):
                       "tiến trình chỉ hiện ở đây và gói kết quả tải bằng nút ở bước 8._")
     else:
         _lines.append(f"Nơi ghi: `{SYNC_TARGET}` · phim `{_code}` · phiên `{SESSION['id']}`. Notebook chỉ **ghi ra**: "
-                      "`status.json` (tiến trình, tốc độ, lỗi) và các gói `results/*.zip`. Nó không đọc lệnh từ đâu cả.")
+                      "`status.json` (tiến trình, tốc độ, lỗi) và các gói `results/*.zip`. Nó không đọc lệnh từ đâu cả; "
+                      "bước 0e chỉ đọc lại tranh, clip, âm thanh đã làm khi bạn bấm nút của bước đó.")
         if _kind == "gdrive":
             _lines.append("Google Drive: " + ("**đã đăng nhập trong phiên này.**" if _reg.get("fs") is not None
                                               else "**chưa đăng nhập:** bấm nút dưới đây và làm theo hướng dẫn hiện ra."))
@@ -1387,7 +1485,240 @@ def _(EVENT_HOOKS, FILM, WORK, drive_btn, gpu_line, json, mo, os, time):
                           f"{'đã ghi' if _e['state'] == 'ok' else 'LỖI'} · {_e['what']}")
     mo.vstack([mo.md("\n\n".join(_lines[:2]) + ("\n\n" + "\n".join(_lines[2:]) if len(_lines) > 2 else "")),
                drive_btn if _kind == "gdrive" else mo.md(""), mo.md(_drive_msg)])
-    return SESSION, SYNC_TARGET, status_begin, status_end, status_push, sync_log, sync_put
+    return SESSION, SYNC_TARGET, status_begin, status_end, status_push, sync_get, sync_list, sync_log, sync_put
+
+
+@app.cell
+def _(FFMPEG, FILM, FRONTEND_CFG, SESSION, SYNC_TARGET, UPLOAD, WORK, json, mo, read_json, restore_btn, subprocess,
+      sync_get, sync_list, time):
+    # ---------------------------------------------------------------- 0e. bring earlier results into this session
+    # molab wipes its disk when a session ends. This step puts back what earlier sessions made (narration, start
+    # frames, clips with their sound, music), so a new session makes only what is new and can still mix and render
+    # the whole film. It reads MEDIA only, from two places:
+    #   - the film's folder at the sync target: the studio's library pack (<CODE>/library/*.zip: the versions the
+    #     operator chose, with the edits made on their machine) or, when there is none, this notebook's own earlier
+    #     result packages (<CODE>/results/*.zip), oldest first so the newest version of each thing wins;
+    #   - avp_full/library_in/*.zip: the same packs put there by hand through the Files panel.
+    # It never reads a queue or a command: what runs is still decided by the buttons on this page.
+    # NOT YET RUN ON MOLAB (the folder and unpacking logic is covered by tests/library_restore_test.py).
+    import io as _lio
+    import shutil as _lsh
+    import zipfile as _lzf
+    from pathlib import Path as _LPath
+
+    from PIL import Image as _LImage
+
+    LIB = WORK / "library"
+    LIB_IN = WORK / "library_in"
+    for _d in (LIB / "clips", LIB / "score", LIB_IN):
+        _d.mkdir(parents=True, exist_ok=True)
+    _STATE = LIB / "library.json"
+    _MODEL_OF = {"pika768": "pika_h3", "pika480": "pika_h3", "pikaref480": "pika_ref", "pikaref768": "pika_ref",
+                 "h3base": "h3", "wan5b": "wan5b"}
+
+    def lib_state():
+        st = read_json(_STATE, None)
+        if not isinstance(st, dict):
+            st = {}
+        for _k, _v in (("version", 0), ("clips", {}), ("scores", {}), ("packs", []), ("narration", None)):
+            st.setdefault(_k, _v)
+        return st
+
+    def lib_clip(uid):
+        """(video file, its soundtrack or None, entry) of a clip brought back from an earlier session, or None."""
+        e = lib_state()["clips"].get(uid)
+        if not e or not (LIB / "clips" / e["video"]).exists():
+            return None
+        a = LIB / "clips" / e["audio"] if e.get("audio") else None
+        return LIB / "clips" / e["video"], (a if a is not None and a.exists() else None), e
+
+    def lib_score(sec):
+        """The music cue of a section brought back from an earlier session, or None."""
+        e = lib_state()["scores"].get(str(sec))
+        f = LIB / "score" / e["file"] if e else None
+        return f if f is not None and f.exists() else None
+
+    def lib_forget_stills(ids):
+        """Start frames that are about to be drawn again must not be shadowed by the copy brought back."""
+        n = 0
+        for i in ids:
+            mark = UPLOAD / f"{i}.restored"
+            if mark.exists():
+                (UPLOAD / f"{i}.png").unlink(missing_ok=True)
+                mark.unlink(missing_ok=True)
+                n += 1
+        return n
+
+    def _to_wav(data, dst, channels):
+        """Any audio bytes -> PCM wav at 48 kHz (what the mixer and soundfile read)."""
+        tmp = dst.with_name(dst.name + ".src")
+        tmp.write_bytes(data)
+        try:
+            r = subprocess.run([FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-i", str(tmp), "-vn", "-ar",
+                                "48000", "-ac", str(channels), "-c:a", "pcm_s16le" if channels == 1 else "pcm_s24le",
+                                str(dst)], capture_output=True, text=True, timeout=900)
+            if r.returncode != 0 or not dst.exists():
+                raise RuntimeError(f"ffmpeg không đọc được âm thanh của {dst.name}: {r.stderr[-300:]}")
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    def _unpack(zpath, st, log):
+        got = {"clips": 0, "stills": 0, "sheets": 0, "scores": 0, "narration": 0}
+        plan = FRONTEND_CFG["plan"]
+        again = set(plan["still_ids"]) | set((plan.get("redo") or {}).get("stills") or {})
+        with _lzf.ZipFile(zpath) as z:
+            names = set(z.namelist())
+            try:
+                mf = json.loads(z.read("manifest.json").decode("utf-8"))
+            except Exception:
+                log.append(f"- `{zpath.name}`: không có manifest.json, bỏ qua.")
+                return got
+            if str(mf.get("projectCode") or "").upper() != FILM["code"]:
+                log.append(f"- `{zpath.name}`: là của phim `{mf.get('projectCode')}`, không phải `{FILM['code']}`; "
+                           "bỏ qua.")
+                return got
+            loss = mf.get("lossless") or {}
+            model = _MODEL_OF.get(str((mf.get("settings") or {}).get("video") or ""), "")
+            # narration: the timing file and its sound must come from the same package
+            n_audio = loss.get("narration") or mf.get("narrationAudio")
+            if mf.get("narration") in names and n_audio in names:
+                info = json.loads(z.read(mf["narration"]).decode("utf-8"))
+                eng = str(info.get("engine") or "kokoro")
+                tag = "" if eng == "kokoro" else "_" + eng
+                jf, wav = WORK / f"narration{tag}.json", WORK / "audio" / f"narration{tag}.wav"
+                here = read_json(jf, None)
+                if here and not here.get("restored") and _LPath(str(here.get("wav", ""))).exists():
+                    log.append(f"- `{zpath.name}`: phiên này đã tự tạo giọng đọc ({eng}); giữ bản của phiên này.")
+                else:
+                    wav.parent.mkdir(parents=True, exist_ok=True)
+                    _to_wav(z.read(n_audio), wav, 1)
+                    info.update(wav=str(wav), restored=zpath.name)
+                    jf.write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
+                    if eng != "kokoro":
+                        (WORK / "narration_take.json").write_text(json.dumps(int(info.get("take") or 0)),
+                                                                  encoding="utf-8")
+                    st["narration"] = {"engine": eng, "from": zpath.name, "total_s": info.get("total_s"),
+                                       "lossless": bool(loss.get("narration"))}
+                    got["narration"] = 1
+            # start frames and character sheets go to stills_upload/, where step 3 takes them instead of drawing
+            for kind, pref in (("stills", ""), ("sheets", "sheet_")):
+                for key, relp in (mf.get(kind) or {}).items():
+                    name = f"{pref}{key}"
+                    dst, mark = UPLOAD / f"{name}.png", UPLOAD / f"{name}.restored"
+                    if relp not in names or key in again or (UPLOAD / f"{name}.from_package").exists() \
+                            or (dst.exists() and not mark.exists()):
+                        continue        # queued to be drawn again, sent inside this source file, or put there by hand
+                    _LImage.open(_lio.BytesIO(z.read(relp))).convert("RGB").save(dst, "PNG")
+                    mark.write_text(zpath.name)
+                    got[kind] += 1
+            for uid, e in (mf.get("clips") or {}).items():
+                relv = (e or {}).get("video")
+                if relv not in names:
+                    continue
+                vname = f"{uid}{_LPath(relv).suffix.lower() or '.mp4'}"
+                with z.open(relv) as _src, open(LIB / "clips" / vname, "wb") as _dst:
+                    _lsh.copyfileobj(_src, _dst, 1 << 20)
+                aname = None
+                if e.get("audio") in names:
+                    aname = f"{uid}.wav"
+                    _to_wav(z.read(e["audio"]), LIB / "clips" / aname, 2)
+                else:
+                    (LIB / "clips" / f"{uid}.wav").unlink(missing_ok=True)
+                st["clips"][uid] = {"video": vname, "audio": aname, "from": zpath.name, "at": time.time(),
+                                    "model": str(e.get("model") or model), "edited": bool(e.get("edited"))}
+                got["clips"] += 1
+            scores = dict(mf.get("scores") or {})
+            scores.update(loss.get("scores") or {})
+            for sec, relp in scores.items():
+                if relp in names:
+                    _to_wav(z.read(relp), LIB / "score" / f"sec{sec}.wav", 2)
+                    st["scores"][str(sec)] = {"file": f"sec{sec}.wav", "from": zpath.name}
+                    got["scores"] += 1
+            # what the AI director wrote for each clip, so it is not written again
+            add = {k: v for k, v in (mf.get("h3Prompts") or {}).items() if isinstance(v, dict)}
+            if add:
+                cur = read_json(WORK / "h3_prompts.json", {})
+                new = {k: v for k, v in add.items() if k not in cur}
+                if new:
+                    cur.update(new)
+                    (WORK / "h3_prompts.json").write_text(json.dumps(cur, ensure_ascii=False, indent=1),
+                                                          encoding="utf-8")
+        return got
+
+    def restore_library():
+        """Unpack every pack not yet seen. Returns (state, lines for the page)."""
+        st, log = lib_state(), []
+        seen = {(x["name"], x["size"]) for x in st["packs"]}
+        todo = []
+        if SYNC_TARGET:
+            try:
+                packs = [x for x in sync_list(f"{FILM['code']}/library") if x[0].lower().endswith(".zip")][-1:]
+                if packs:
+                    log.append(f"- Nơi đồng bộ có gói thư viện của xưởng: dùng `{packs[0][0].split('/')[-1]}` "
+                               "(các phiên bản người làm đã chọn).")
+                else:
+                    packs = [x for x in sync_list(f"{FILM['code']}/results")
+                             if x[0].lower().endswith(".zip") and SESSION["id"] not in x[0]]
+                    log.append(f"- Nơi đồng bộ chưa có gói thư viện: dùng {len(packs)} gói kết quả của các phiên trước "
+                               "(bản mới nhất của mỗi thứ).")
+                todo += [(relp.split("/")[-1], size, relp) for relp, size in packs]
+            except Exception as exc:
+                log.append(f"- **Không đọc được nơi đồng bộ `{SYNC_TARGET}`:** `{type(exc).__name__}: {str(exc)[:240]}`")
+        todo += [(f.name, f.stat().st_size, f) for f in sorted(LIB_IN.glob("*.zip"))]
+        if not todo:
+            log.append("- Không thấy gói nào: chưa đặt nơi đồng bộ, hoặc nơi đó và `avp_full/library_in/` đều trống.")
+        for name, size, src in todo:
+            if (name, size) in seen:
+                log.append(f"- `{name}`: đã lấy rồi.")
+                continue
+            zp = src
+            try:
+                if isinstance(src, str):
+                    zp = WORK / "library_dl" / name
+                    sync_get(src, zp)
+                got = _unpack(zp, st, log)
+            except Exception as exc:
+                log.append(f"- **`{name}`: lỗi** `{type(exc).__name__}: {str(exc)[:240]}`")
+                continue
+            finally:
+                if isinstance(src, str):
+                    _LPath(zp).unlink(missing_ok=True)
+            st["packs"].append({"name": name, "size": size, "at": time.time(), "got": got})
+            seen.add((name, size))
+            bits = [f"{got['clips']} clip", f"{got['stills']} tranh", f"{got['sheets']} bảng nhân vật",
+                    f"{got['scores']} đoạn nhạc"] + (["giọng đọc"] if got["narration"] else [])
+            log.append(f"- `{name}` ({size / 1e6:.0f} MB): " + ", ".join(bits) + ".")
+        st["version"] = int(st.get("version", 0)) + 1
+        _STATE.write_text(json.dumps(st, ensure_ascii=False), encoding="utf-8")
+        return st, log
+
+    _log = []
+    if restore_btn.value:
+        try:
+            with mo.status.spinner(title="Đang lấy lại kết quả của các phiên trước..."):
+                _st, _log = restore_library()
+        except Exception as _exc:
+            _log = [f"- **Lỗi khi lấy lại kết quả:** `{type(_exc).__name__}: {str(_exc)[:300]}`"]
+    _st = lib_state()
+    lib_version = int(_st["version"])
+    _nstill = len(list(UPLOAD.glob("*.restored")))
+    _have = (f"Đang giữ từ các phiên trước: **{len(_st['clips'])} clip**, **{_nstill} tranh và bảng nhân vật**, "
+             f"**{len(_st['scores'])} đoạn nhạc**"
+             + (f", giọng đọc `{_st['narration']['engine']}` ({float(_st['narration'].get('total_s') or 0):.0f} giây)"
+                if _st.get("narration") else "") + "."
+             if _st["packs"] else "_Chưa lấy lại gì trong phiên này._")
+    mo.vstack([
+        mo.md("## 0e. Lấy lại kết quả của các phiên trước (tùy chọn)\n\n"
+              "molab xóa mọi file khi phiên tắt. Bấm nút này ở đầu một phiên mới để đưa trở lại giọng đọc, tranh, "
+              "clip và nhạc đã làm: phiên này chỉ phải làm phần mới, và vẫn trộn âm thanh, dựng 1080p được cho cả phim. "
+              "Nguồn: gói thư viện do xưởng phim ghi ra nơi đồng bộ (các phiên bản bạn đã chọn, kể cả bản đã chỉnh "
+              "trên máy), hoặc các gói kết quả cũ ở đó; hoặc file `.zip` bạn tự đặt vào `avp_full/library_in/` qua "
+              "bảng Files. Clip làm mới trong phiên này luôn được ưu tiên hơn bản lấy lại. Bước này chỉ đọc tranh, "
+              "clip, âm thanh; nó không đọc lệnh hay hàng đợi nào.\n\n" + _have),
+        restore_btn,
+        mo.md("\n".join(_log)),
+    ])
+    return LIB_IN, lib_clip, lib_forget_stills, lib_score, lib_version
 
 
 @app.cell
@@ -1492,9 +1823,12 @@ def _(FRONTEND_CFG, SPEED_MODES, mo):
     score_redo_in = mo.ui.text(placeholder="ví dụ: 4, 6", label="Soạn lại các phần (số phần; để trống = chỉ soạn "
                                                                 "phần còn thiếu)", full_width=True)
     render_btn = mo.ui.run_button(label="7. Dựng video cuối + kiểm tra", kind="success")
+    sr_cb = mo.ui.checkbox(value=_d["upscale"], label="Dùng bản tăng nét bằng model (Kandinsky 6 VSR 2.0) khi dựng: "
+                           "thử nghiệm, tải thêm 17 GB, chậm (ước 1-3 phút mỗi clip, chưa đo trên máy này)")
+    sr_btn = mo.ui.run_button(label="7a. Tăng nét các clip đang dùng", kind="neutral")
     return (amb_pick, budget_in, clips_btn, director_cb, dl_btn, fe_clip_btn, fe_still_btn, free_zimage_btn,
             install_btn, music_pick, narr_btn, redo_btn, redo_in, redraw_btn, redraw_in, render_btn, scene_pick,
-            score_btn, score_redo_in, sheet_btn, sound_btn, steps_pick, still_btn, test_btn, voice_pick,
+            score_btn, score_redo_in, sheet_btn, sound_btn, sr_btn, sr_cb, steps_pick, still_btn, test_btn, voice_pick,
             vox_install_btn)
 
 
@@ -1635,6 +1969,7 @@ def _(FFMPEG, HF_CACHE, MODELS, json, subprocess, torch):
         # only the diffusers components (the repo also carries 38 GB of original-format weights)
         "music3": ["*.json", "tokenizer/*", "language_model/*", "rvq_depth_decoder/*", "condition_encoder/*",
                    "transformer/*", "scheduler/*", "vocoder/*"],
+        "k6sr": ["model_index.json", "scheduler/*", "transformer/*", "vae/*", "latent_upscaler/*"],
     }
 
     def snap(key):
@@ -1799,14 +2134,16 @@ def _(CACHE, GAIN_DB, HF_CACHE, LEAD_IN_S, LEXICON, LINES, MODELS, PUNCH_PRE_S, 
         """-> (audio float32, sample rate); cached on disk. Up to 3 takes: keeps the one with the most natural
         pace (a take that is far too short or long is the usual sign of a skipped or repeated phrase)."""
         style = VOX_STYLE[voice] + (", intense" if inten >= 4 else "")
-        d = CACHE / "tts_vox" / key_of(text, style, MODELS["voxcpm"][1], VOX_NARRATOR, VOX_REF_TEXT, "v1")
+        d = CACHE / "tts_vox" / key_of(text, style, MODELS["voxcpm"][1], VOX_NARRATOR, VOX_REF_TEXT, "v1",
+                                       narration_take())
         if (d / "audio.wav").exists():
             return sf.read(d / "audio.wav", dtype="float32")
         ref, m = _vox_ref(), _vox_load()
         want = max(0.5, len(text) / 14.0)                 # seconds at a documentary pace
         best = None
         for take in range(3):
-            w, sr = _vox_generate(m, f"({style}){text}", ref, int(key_of(text)[:6], 16) + 77 * take)
+            w, sr = _vox_generate(m, f"({style}){text}", ref,
+                                  int(key_of(text)[:6], 16) + 77 * take + 100003 * narration_take())
             w = _trim(w, sr)
             dur = len(w) / sr
             score = abs(float(np.log(max(dur, 0.05) / want)))
@@ -1822,6 +2159,21 @@ def _(CACHE, GAIN_DB, HF_CACHE, LEAD_IN_S, LEXICON, LINES, MODELS, PUNCH_PRE_S, 
         (d / "meta.json").write_text(json.dumps({"text": text, "style": style, "take": take, "dur": dur,
                                                  "expected": want}), encoding="utf-8")
         return w, sr
+
+    def narration_take():
+        """How many times the whole narration was asked to be read again. VoxCPM2 uses other seeds for each take;
+        Kokoro reads the same text the same way every time."""
+        try:
+            return int(json.loads((WORK / "narration_take.json").read_text(encoding="utf-8")))
+        except Exception:
+            return 0
+
+    def narration_key(engine):
+        """Changes when anything that changes the spoken track changes: the lines and their direction, how names
+        are respelled for the voice, the voice itself, the take."""
+        return key_of([(ln["text"], tts_text(ln["text"]), ln["voice"], ln["pause"], ln["int"]) for ln in LINES],
+                      engine, VOICE if engine == "kokoro" else "", VOICE_LANG if engine == "kokoro" else "",
+                      0 if engine == "kokoro" else narration_take())
 
     def narration_files(engine):
         tag = "" if engine == "kokoro" else "_" + engine          # Kokoro keeps the file names it always had
@@ -1866,36 +2218,44 @@ def _(CACHE, GAIN_DB, HF_CACHE, LEAD_IN_S, LEXICON, LINES, MODELS, PUNCH_PRE_S, 
         info = {"wav": str(dst), "total_s": len(mono) / sr, "timeline": timeline, "loud_in": m,
                 "wall_s": round(time.perf_counter() - t0, 1), "engine": engine,
                 "voice": VOICE if engine == "kokoro" else "VoxCPM2 (giọng thiết kế)",
-                "lines_key": key_of([(ln["text"], ln["voice"], ln["pause"], ln["int"]) for ln in LINES])}
+                "lines_key": narration_key(engine), "take": 0 if engine == "kokoro" else narration_take()}
         info_file.write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
         log_event(stage="narration", engine=engine, total_s=round(info["total_s"], 2), wall_s=info["wall_s"])
         return info
 
-    return PUNCT, build_narration, narration_files, tts_text
+    return PUNCT, build_narration, narration_files, narration_key, tts_text
 
 
 @app.cell
-def _(LINES, WORK, build_narration, error_report, fe_run_btn, json, key_of, mo, narr_btn, narration_files, read_json,
-      voice_pick, vox_install, vox_install_btn):
+def _(FILM, FRONTEND_CFG, WORK, build_narration, error_report, fe_run_btn, json, lib_version, mo, narr_btn,
+      narration_files, narration_key, read_json, voice_pick, vox_install, vox_install_btn):
     # ---------------------------------------------------------------- 1. narration
     import importlib.util as _ilu3
 
     _eng = voice_pick.value
-    _key = key_of([(ln["text"], ln["voice"], ln["pause"], ln["int"]) for ln in LINES])
+    # "read the whole narration again", asked for in the studio: once per source file, and as a new take
+    _again = int((FRONTEND_CFG["plan"].get("redo") or {}).get("narration") or 0)
+    _mark = WORK / f"narration_again_{FILM['source_id'] or 'file'}.done"
+    _force = bool(fe_run_btn.value and _again and not _mark.exists())
+    if _force and _eng != "kokoro":
+        (WORK / "narration_take.json").write_text(json.dumps(_again), encoding="utf-8")
+    _key = narration_key(_eng)
     _vmsg = vox_install() if vox_install_btn.value else ""
     _vox_ok = _ilu3.find_spec("voxcpm") is not None
     _old = read_json(narration_files(_eng)[0], None)
     _cached_ok = bool(_old and _old.get("lines_key") == _key)
     narration = _old if _cached_ok else None
-    if narr_btn.value or (fe_run_btn.value and not _cached_ok):
+    if narr_btn.value or (fe_run_btn.value and not _cached_ok) or _force:
         mo.stop(_eng == "voxcpm" and not _vox_ok, mo.md("**Chưa cài VoxCPM2:** bấm *(Tùy chọn) Cài VoxCPM2* trước, "
                                                          "hoặc chọn lại giọng Kokoro."))
         try:
             with mo.status.spinner(title="Đang tạo giọng đọc..."):
                 narration = build_narration(_eng)
+            if _force:
+                _mark.write_text("1", encoding="utf-8")
         except Exception:
             mo.stop(True, error_report("narration"))
-    _ = (json, WORK)
+    _ = lib_version                      # lib_version: this cell reads the narration again after step 0e
     if narration:
         _m, _s = divmod(narration["total_s"], 60)
         _out = mo.vstack([
@@ -2154,8 +2514,8 @@ def _(CHARACTERS, Image, ImageOps, MODELS, STILLS, STILL_H, STILL_STEPS, STILL_W
 
 @app.cell
 def _(CHARACTERS, FRONTEND_CFG, HF_CACHE, MODELS, WORK, draw_sheets, draw_stills, error_report, fe_still_btn, free_gpu,
-      free_zimage_btn, json, mo, redraw_btn, redraw_counts, redraw_in, sheet_btn, sheet_path, shots, shutil, still_btn,
-      still_path, thumb, time):
+      free_zimage_btn, json, lib_forget_stills, mo, redraw_btn, redraw_counts, redraw_in, sheet_btn, sheet_path, shots,
+      shutil, still_btn, still_path, thumb, time):
     # ---------------------------------------------------------------- 3. start frames
     _by = {s["id"]: s for s in shots}
     _own = [s for s in shots if not s["picture"].startswith("@")]
@@ -2187,6 +2547,7 @@ def _(CHARACTERS, FRONTEND_CFG, HF_CACHE, MODELS, WORK, draw_sheets, draw_stills
         for _i in _ok + ["sheet_" + x for x in _sheets]:
             _c[_i] = int(_c.get(_i, 0)) + 1
         (WORK / "redraws.json").write_text(json.dumps(_c), encoding="utf-8")
+        lib_forget_stills(_ok + ["sheet_" + x for x in _sheets])
         try:
             _t0 = time.perf_counter()
             with mo.status.progress_bar(total=max(1, len(_ok)), title="Đang vẽ lại") as _bar:
@@ -2266,9 +2627,9 @@ def _(dl_btn, error_report, free_gb, local_snap, mo, sh, snap, time, WORK):
 
 
 @app.cell
-def _(CACHE, CHARACTERS, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, FRONTEND_CFG, GUIDANCE, H3_MODELS, HF_CACHE, LINES, MODELS,
-      NEGATIVE, SPEED_MODES, STORE, VIDEO_STYLE, WORK, Image, ImageOps, cv2, free_gpu, json, key_of, local_snap, np,
-      read_json, sf, sh, sheet_path, shots, snap, torch):
+def _(CACHE, CHARACTERS, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, FILM, FRONTEND_CFG, GUIDANCE, H3_MODELS, HF_CACHE, LINES,
+      MODELS, NEGATIVE, SPEED_MODES, STORE, STYLE, VIDEO_STYLE, WORK, Image, ImageOps, cv2, free_gpu, json, key_of,
+      lib_clip, local_snap, np, read_json, sf, sh, sheet_path, shots, snap, torch):
     # ---------------------------------------------------------------- video functions
     import threading
     from concurrent.futures import ThreadPoolExecutor
@@ -2320,6 +2681,16 @@ def _(CACHE, CHARACTERS, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, FRONTEND_CFG, GUIDANCE
     H3_STYLE = ("2D-animated hand-painted illustration, traditional ink-wash and gouache, muted earth palette with "
                 "indigo accents, fine brush linework, flat layered perspective, visible brush texture and soft paper "
                 "grain, never photorealistic and never 3D")
+    LOOK_WORD = "hand-painted look"
+    if FILM["clip_look"] or not FILM["is_base"]:
+        # another film: its own one-line look for the video model, or else the start of its picture style
+        _cut = STYLE[:340]
+        _end = max(_cut.rfind(". "), _cut.rfind("; "))
+        H3_STYLE = FILM["clip_look"] or (_cut[:_end] if _end > 80 else _cut).rstrip(". ")
+        LOOK_WORD = "look and rendering style" if not FILM["is_base"] else LOOK_WORD
+    AMBIENCE_WORDS = {"rain": "Steady rain and moving water.", "outdoor": "Soft wind and distant birds.",
+                      "wind": "Wind moving across open ground.", "indoor": "A quiet interior with faint room tone.",
+                      "none": ""}
     SOUND_WORDS = {
         "thunder_close": "A sharp crack of thunder breaks overhead.",
         "thunder_distant": "Thunder rolls far away.",
@@ -2373,9 +2744,11 @@ def _(CACHE, CHARACTERS, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, FRONTEND_CFG, GUIDANCE
         out = []
         for i in idx:
             ln = LINES[i]
-            out.append("Steady rain and moving water." if ln["sec"] in (1, 4, 7) else "Soft wind and distant birds.")
+            out.append(FILM["ambience_words"].get(ln["sec"])
+                       or AMBIENCE_WORDS.get(FILM["ambience"].get(ln["sec"], "none"), ""))
             out += [SOUND_WORDS[x] for x in ln["sfx"] if x in SOUND_WORDS]
-        return " ".join(dict.fromkeys(out))
+            out += [FILM["sfx"][x]["words"] for x in ln["sfx"] if x in FILM["sfx"] and FILM["sfx"][x]["words"]]
+        return " ".join(dict.fromkeys(x for x in out if x)) or "Quiet natural room tone."
 
     def template_fields(s):
         """Prompt fields straight from the script: used when the AI director is off or its answer is unusable."""
@@ -2412,7 +2785,8 @@ def _(CACHE, CHARACTERS, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, FRONTEND_CFG, GUIDANCE
         sound = fields["sound"].strip().rstrip(".") + "."
         if model in ("pika_h3", "pika_ref"):
             cuts = ("Hard cuts only at the shot times given; every shot keeps the same characters, costumes, colours "
-                    "and painted style as Image 1." if multi else "One continuous shot with no cuts.")
+                    f"and {'painted style' if FILM['is_base'] else 'visual style'} as Image 1." if multi
+                    else "One continuous shot with no cuts.")
             if model == "pika_ref":
                 # the pipeline itself labels the references "<Picture 1>: ", "<Picture 2>: ", ... in this order
                 who = "".join(
@@ -2422,10 +2796,10 @@ def _(CACHE, CHARACTERS, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, FRONTEND_CFG, GUIDANCE
                     for k, (_c, name, _f) in enumerate(sheets))
                 head = ("References: Image 1 (<Picture 1>) is the approved opening frame of this clip. Shot 1 opens "
                         "on exactly the composition of Image 1: the same framing, setting, characters, colours and "
-                        f"hand-painted look.{who} Style: {H3_STYLE}.")
+                        f"{LOOK_WORD}.{who} Style: {H3_STYLE}.")
             else:
                 head = ("Image 1 is the exact opening frame: keep its characters, clothing, colours, composition and "
-                        f"hand-painted look exactly as in Image 1. Style: {H3_STYLE}.")
+                        f"{LOOK_WORD} exactly as in Image 1. Style: {H3_STYLE}.")
             return (f"{head}\n\n{visual}\n\n{cuts} Everything "
                     "moves at normal real-time speed with real weight and follow-through: no slow motion, never "
                     "frozen, no morphing. No on-screen text, no captions, no logos, no subtitles.\n\n"
@@ -2899,24 +3273,36 @@ def _(CACHE, CHARACTERS, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, FRONTEND_CFG, GUIDANCE
         flush_writes()
         return made, (f"Tải model mất {dl_s:.0f} s. " if dl_s > 30 else "") + note_dir + STORE.pop("h3_note", "")
 
+    def clip_in_use(s, still_file, modes=None):
+        """The clip the film uses for a unit: (part files, model, its soundtrack or None), or None when there is
+        none. `modes`: speed modes in order of preference. A clip made in this session and one brought back from
+        an earlier session (step 0e) can both exist: the newer file wins."""
+        made = None
+        for m in (modes or list(SPEED_MODES)):
+            ps = shot_parts_on_disk(s, still_file, m)
+            if all(f.exists() for f in ps):
+                w = ps[0].with_suffix(".wav")
+                made = (ps, SPEED_MODES[m][3], w if SPEED_MODES[m][3] in H3_MODELS and w.exists() else None)
+                break
+        lib = lib_clip(s["id"])
+        if lib and (made is None or lib[0].stat().st_mtime > max(f.stat().st_mtime for f in made[0])):
+            return [lib[0]], lib[2].get("model") or "earlier", lib[1]
+        return made
+
     def clip_audio_files(s, still_file):
-        """The H3 soundtrack of a shot's clip, if a clip with sound exists (any H3 mode)."""
-        for m in SPEED_MODES:
-            if SPEED_MODES[m][3] in H3_MODELS:
-                w = part_path(s, 0, still_file, m).with_suffix(".wav")
-                if w.exists() and part_path(s, 0, still_file, m).exists():
-                    return w
-        return None
+        """The scene sound of a unit's clip, if the clip in use has one (H3 clips come with sound)."""
+        got = clip_in_use(s, still_file)
+        return got[2] if got else None
 
     _writer()
-    return (clip_audio_files, clip_seed, encode_prompts, flush_writes, h3_fields, h3_prompt, h3_run,
+    return (clip_audio_files, clip_in_use, clip_seed, encode_prompts, flush_writes, h3_fields, h3_prompt, h3_run,
             make_clip_part, parts_of, read_frames, shot_parts_on_disk, video_prompt)
 
 
 @app.cell
 def _(budget_in, CLIP_FPS, CLIPS, clips_btn, director_cb, encode_prompts, error_report, fe_clip_btn, FILM,
-      flush_writes, FRONTEND_CFG, gpu_line, h3_fields, H3_MODELS, h3_run, json, log_event, make_clip_part, mo,
-      parts_of, read_json, redo_btn, redo_in, scene_pick, shot_parts_on_disk, shots, SPEED_MODES, steps_pick,
+      flush_writes, FRONTEND_CFG, gpu_line, h3_fields, H3_MODELS, h3_run, json, lib_clip, log_event, make_clip_part,
+      mo, parts_of, read_json, redo_btn, redo_in, scene_pick, shot_parts_on_disk, shots, SPEED_MODES, steps_pick,
       still_path, test_btn, time, torch, units, UPLOAD, video_prompt, WORK):
     # ---------------------------------------------------------------- 5. clips
     _by = {s["id"]: s for s in shots}              # start frames are always looked up by shot
@@ -2933,7 +3319,9 @@ def _(budget_in, CLIP_FPS, CLIPS, clips_btn, director_cb, encode_prompts, error_
         return still_path(_by, s["still_id"])
 
     def _done(s):
-        return _still_file(s).exists() and all(p.exists() for p in shot_parts_on_disk(s, _still_file(s), _steps))
+        # made in this session in the selected mode, or brought back from an earlier session (step 0e)
+        return _still_file(s).exists() and (all(p.exists() for p in shot_parts_on_disk(s, _still_file(s), _steps))
+                                            or lib_clip(s["id"]) is not None)
 
     _msg, _rows, _prev = "", [], []
     if redo_btn.value and redo_in.value.strip():
@@ -3205,14 +3593,23 @@ def _(np):
         return lowpass(out) * env(n, 2.0, 2.0)[:, None]
 
     # ---- ambience and effects
-    def ambience_bed(seconds, rainy, seed):
+    def ambience_bed(seconds, kind, seed):
+        """Background sound of a section. kind: "rain" (river, wind and rain), "outdoor" (river and wind),
+        "wind", "indoor" (a faint low room tone) or "none" (silence)."""
         n = int(seconds * SR)
+        if kind == "none":
+            return np.zeros((n, 2), np.float32)
         out = []
         for ch in (0, 1):
             river = noise(n, seed + ch, pink_band(60, 900)) * lfo(n, 0.25, seed + 10 + ch, 0.35)
             wind = noise(n, seed + 20 + ch, band(350, 2600, 1.0)) * lfo(n, 0.12, seed + 30 + ch, 0.8) ** 2
-            x = 0.9 * river + 0.35 * wind
-            if rainy:
+            if kind == "indoor":
+                x = 0.25 * noise(n, seed + 60 + ch, pink_band(40, 400)) * lfo(n, 0.05, seed + 70 + ch, 0.15)
+            elif kind == "wind":
+                x = 0.9 * wind + 0.2 * noise(n, seed + 80 + ch, pink_band(80, 500)) * lfo(n, 0.07, seed + 90 + ch, 0.6)
+            else:
+                x = 0.9 * river + 0.35 * wind
+            if kind == "rain":
                 x = x + 0.75 * noise(n, seed + 40 + ch, pink_band(900, 6500)) * lfo(n, 0.5, seed + 50 + ch, 0.3)
             out.append(x)
         return stereo(out[0], out[1]) * env(n, 1.5, 1.5)[:, None]
@@ -3316,7 +3713,7 @@ def _(np):
 
 
 @app.cell
-def _(AUDIO, FILM, free_gpu, HF_CACHE, key_of, LINES, MODELS, np, read_json, run_ffmpeg, sf, snap, torch):
+def _(AUDIO, FILM, free_gpu, HF_CACHE, key_of, lib_score, LINES, MODELS, np, read_json, run_ffmpeg, sf, snap, torch):
     # ---------------------------------------------------------------- score functions (MiniMax Music 3)
     # One instrumental cue per section of the film, written from a brief of its mood. The model has no
     # "instrumental" switch and refuses empty lyrics: the documented way is lyrics made of structure tags only plus
@@ -3374,13 +3771,17 @@ def _(AUDIO, FILM, free_gpu, HF_CACHE, key_of, LINES, MODELS, np, read_json, run
         out = {}
         for sec, a, b in section_spans(narration):
             f = score_path(sec, b - a + 2.0)
-            if f.exists():
+            if not f.exists():
+                f = lib_score(sec)              # composed in an earlier session and brought back (step 0e)
+            if f is not None and f.exists():
                 out[sec] = (f, sf.info(str(f)).duration, b - a + 2.0)
         return out
 
     def make_score(narration, only=None):
+        # `only`: sections asked for by number are composed again; otherwise only sections that have no cue at all
         todo = [(sec, b - a + 2.0) for sec, a, b in section_spans(narration)
-                if sec in SCORE_BRIEF and (only is None or sec in only) and not score_path(sec, b - a + 2.0).exists()]
+                if sec in SCORE_BRIEF and (only is None or sec in only) and not score_path(sec, b - a + 2.0).exists()
+                and (only is not None or lib_score(sec) is None)]
         if not todo:
             return 0
         free_gpu("video", "video_tr", "zimage", "tts", "vox", "embeds", "h3_gen", "h3_gen_model")
@@ -3420,7 +3821,7 @@ def _(AUDIO, FILM, free_gpu, HF_CACHE, key_of, LINES, MODELS, np, read_json, run
 
 
 @app.cell
-def _(AUDIO, FFMPEG, LINES, MUSIC_UPLOAD, SFX, SR, ambience_bed, json, loudness, music_bed, np, run_ffmpeg,
+def _(AUDIO, FFMPEG, FILM, LINES, MUSIC_UPLOAD, SFX, SR, ambience_bed, json, loudness, music_bed, np, run_ffmpeg,
       section_spans, sf, shots, stereo, subprocess):
     # ---------------------------------------------------------------- mixing functions
     def _decode(path):
@@ -3452,6 +3853,26 @@ def _(AUDIO, FFMPEG, LINES, MUSIC_UPLOAD, SFX, SR, ambience_bed, json, loudness,
         p = AUDIO / f"_{name}.wav"
         sf.write(p, np.clip(x, -1, 1), SR, subtype="FLOAT")
         return loudness(p)["I"]
+
+    def _set_level(x, name, target):
+        """Bring a bus to `target` LUFS. A silent bus (a film without effects, a section without background sound)
+        stays silent instead of being divided by nothing."""
+        if float(np.max(np.abs(x))) < 1e-6:
+            return x
+        now = _lufs(x, name)
+        if not np.isfinite(now) or now < -69.0:
+            return x
+        return x * 10 ** ((target - now) / 20)
+
+    def _own_effect(name):
+        """An effect file of this film's own -> (stereo float32 at most 15 s long peaking at 0.9, level dB, offset s)."""
+        e = FILM["sfx"].get(name)
+        if not e or not e["file"]:
+            return None
+        x = _decode(e["file"])[: 15 * SR].copy()
+        if len(x) < SR // 20:
+            return None
+        return (x / (float(np.max(np.abs(x))) + 1e-9) * 0.9).astype(np.float32), e["gain"], e["offset"]
 
     def h3_bed(n, clip_audio):
         """The H3 soundtracks laid on the timeline. Each clip's sound starts with its picture and runs half a
@@ -3508,8 +3929,7 @@ def _(AUDIO, FFMPEG, LINES, MUSIC_UPLOAD, SFX, SR, ambience_bed, json, loudness,
                 music[i0:i0 + m] += bed[:m]
                 n_up += sec in by_sec
                 n_score += sec not in by_sec and sec in score
-            rainy = sec in (1, 4, 7)
-            amb_seg = ambience_bed(b - a + 2.0, rainy, 300 + sec * 7)[:seg_n]
+            amb_seg = ambience_bed(b - a + 2.0, FILM["ambience"].get(sec, "none"), 300 + sec * 7)[:seg_n]
             m = min(seg_n, n - i0)
             amb[i0:i0 + m] += amb_seg[:m]
         if n_up or n_score:
@@ -3519,12 +3939,19 @@ def _(AUDIO, FFMPEG, LINES, MUSIC_UPLOAD, SFX, SR, ambience_bed, json, loudness,
                                   if x)
         # effects at the start of their lines; a title swell on the title card
         fx = np.zeros((n, 2), np.float32)
-        placed = []
+        placed, unknown = [], []
         tl = narration["timeline"]
         last_at = -9.0
         for i, ln in enumerate(LINES):
             for name in ln["sfx"]:
-                build, gain_db, off = SFX[name]
+                if name in SFX:
+                    build, gain_db, off = SFX[name]
+                else:
+                    own = _own_effect(name)
+                    if own is None:             # a name this notebook cannot make and the film sent no file for
+                        unknown.append(name)
+                        continue
+                    build, gain_db, off = (lambda x=own[0]: x), own[1], own[2]
                 at = (0.15 if i == 0 else tl[i]["start"] + off)
                 if name.startswith("swell_title"):
                     at = tl[i]["end"] + 0.1
@@ -3540,16 +3967,16 @@ def _(AUDIO, FFMPEG, LINES, MUSIC_UPLOAD, SFX, SR, ambience_bed, json, loudness,
                 last_at = at
         # levels relative to the voice (EBU R128): music 20 LU under, ambience 31 LU under, effects 9 LU under
         lv = _lufs(v2, "voice")
-        music *= 10 ** ((lv - 20.0 - _lufs(music, "music")) / 20)
-        amb *= 10 ** ((lv - 31.0 - _lufs(amb, "amb")) / 20)
-        fx *= 10 ** ((lv - 9.0 - _lufs(fx, "fx")) / 20)
+        music = _set_level(music, "music", lv - 20.0)
+        amb = _set_level(amb, "amb", lv - 31.0)
+        fx = _set_level(fx, "fx", lv - 9.0)
         # H3's own synchronized soundtrack (rain on the roofs in the shot, the drums being struck, the flood...):
         # 17 LU under the voice and ducked with the music; in "h3" mode it replaces the synthetic ambience and
         # effects, in "both" mode those stay but quieter
         h3, h3_used = (h3_bed(n, clip_audio) if amb_mode in ("both", "h3") and clip_audio
                        else (np.zeros((n, 2), np.float32), 0))
         if h3_used:
-            h3 *= 10 ** ((lv - 17.0 - _lufs(h3, "h3")) / 20)
+            h3 = _set_level(h3, "h3", lv - 17.0)
             if amb_mode == "h3":
                 amb *= 0.0
                 fx *= 0.0
@@ -3573,8 +4000,11 @@ def _(AUDIO, FFMPEG, LINES, MUSIC_UPLOAD, SFX, SR, ambience_bed, json, loudness,
         # stems, taken before the final loudness pass: for vertical cut-downs, dubbed versions and remixes
         _st = AUDIO / "stems"
         _st.mkdir(exist_ok=True)
-        _fxs = amb * g + fx + h3 * np.sqrt(g)
-        for _name, _x in (("voice", v2), ("music", music * g), ("effects", _fxs), ("mix_no_music", v2 + _fxs)):
+        # "effects" is the background sound and the placed effects; "scene" is the sound that came with the clips,
+        # kept apart so the studio can rebuild it when clips change
+        _fxs, _scene = amb * g + fx, h3 * np.sqrt(g)
+        for _name, _x in (("voice", v2), ("music", music * g), ("effects", _fxs), ("scene", _scene),
+                          ("mix_no_music", v2 + _fxs + _scene)):
             sf.write(_st / f"{_name}.wav", np.clip(_x, -1, 1), SR, subtype="PCM_24")
         mix_path = AUDIO / "mix_float.wav"
         sf.write(mix_path, mix, SR, subtype="FLOAT")
@@ -3586,6 +4016,7 @@ def _(AUDIO, FFMPEG, LINES, MUSIC_UPLOAD, SFX, SR, ambience_bed, json, loudness,
         run_ffmpeg(["-i", mix_path, "-af", af, "-ar", SR, "-ac", 2, "-c:a", "pcm_s24le", dst])
         after = loudness(dst)
         info = {"mix": str(dst), "loudness": after, "music": music_src, "sfx": placed,
+                "sfx_unknown": sorted(set(unknown)), "ambience": {str(k): v for k, v in FILM["ambience"].items()},
                 "voice_lufs": lv, "sections": spans, "h3_sound_shots": h3_used, "amb_mode": amb_mode,
                 "narr_wav": narration["wav"], "narr_total": round(total, 3)}
         (AUDIO / "mix.json").write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
@@ -3846,6 +4277,8 @@ def _(AI_DISCLOSURE, CLIP_FPS, CRF, cv2, FFMPEG, FILM, FONT_BOLD, FONT_SUB, FONT
         return out
 
     def _fit_all(frames):
+        if frames and frames[0].shape[:2] == (VID_H, VID_W):
+            return frames
         if torch.cuda.is_available():
             try:
                 return _fit_frames_gpu(frames)
@@ -4045,128 +4478,310 @@ def _(AI_DISCLOSURE, CLIP_FPS, CRF, cv2, FFMPEG, FILM, FONT_BOLD, FONT_SUB, FONT
 
 
 @app.cell
-def _(AI_DISCLOSURE, build_cues, error_report, FFMPEG, FILM, FPS, free_gpu, json, LINES_VI, loudness,
-      make_thumbnail, mix_info, mo, MODEL_LABEL, narration, NONCOMMERCIAL, OUT, read_json, render, render_btn,
-      run_ffmpeg, shot_parts_on_disk, shots, SPEED_MODES, steps_pick, still_path, subprocess, time, units,
-      wrap_cue, write_srt, youtube_notes):
-    # ---------------------------------------------------------------- 7. final render + checks
-    mo.stop(narration is None or mix_info is None, mo.md("## 7. Dựng video cuối\n\n_Làm bước 1 và 6 trước._"))
+def _(CLIP_FPS, MODELS, STORE, VID_H, VID_W, WORK, free_gpu, key_of, log_event, np, read_frames, snap, time, torch):
+    # ---------------------------------------------------------------- 7a functions: model upscaling of the clips
+    # Kandinsky 6.0 VSR 2.0 (MIT), the video super-resolution pipeline inside diffusers (Kandinsky6SRPipeline,
+    # diffusers >= 0.42). Written from the pipeline source and the model card. NOT YET RUN:
+    #   - it upscales by 2, 2.25 or 4 only, takes frame counts of the form 4k+1, and works on overlapping tiles;
+    #   - 2 steps (the card: the pipeline's default of 4 is wrong for these distilled weights);
+    #   - its attention has to run compiled (torch.compile); uncompiled it does not fit in memory. If compiling
+    #     fails here the step stops, says why, and the render keeps using plain scaling;
+    #   - it mixes noise into the picture and draws detail again, so on painted pictures it can invent texture:
+    #     compare one clip with and without it before using it for a whole film.
+    # Speed on this card is not measured. The authors give 53-85 s for 121 frames 864x480 -> 1728x960 on an H100.
+    SR_DIR = WORK / "clips_sr"
+    SR_DIR.mkdir(parents=True, exist_ok=True)
+
+    def sr_file(clip_file, need=None):
+        """Where the upscaled 1920x1080 copy of a clip file lives. The name changes when the clip file changes or
+        when another number of its frames is needed."""
+        st = clip_file.stat() if clip_file.exists() else None
+        k = key_of(clip_file.name, st.st_size if st else 0, st.st_mtime_ns if st else 0, need, MODELS["k6sr"][1],
+                   VID_W, VID_H, "sr1")
+        return SR_DIR / f"{clip_file.stem[:60]}_{k}.mp4"
+
+    def sr_parts(s, part_files):
+        """(the upscaled files of a unit's clip, whether all of them exist)."""
+        need = s["need"] if len(part_files) == 1 else None
+        files = [sr_file(f, need) for f in part_files]
+        return files, all(f.exists() for f in files)
+
+    def _sr_pipe():
+        if "sr" not in STORE:
+            free_gpu("video", "video_tr", "zimage", "tts", "vox", "embeds", "h3_gen", "h3_gen_model")
+            import torch._inductor.config as _ic
+            from diffusers import Kandinsky6SRPipeline
+            _ic.max_autotune = True                 # model card: required for the flex-attention kernels
+            pipe = Kandinsky6SRPipeline.from_pretrained(snap("k6sr"), torch_dtype=torch.bfloat16).to("cuda")
+            pipe.set_progress_bar_config(disable=True)
+            pipe.transformer.set_attention_backend("flex")
+            pipe.transformer.compile_repeated_blocks(fullgraph=True)
+            STORE["sr"] = pipe
+        return STORE["sr"]
+
+    def upscale_clip(clip_file, need=None, seed=0):
+        """One clip file -> its 1920x1080 copy. Returns (file, seconds, peak VRAM in GiB, frames)."""
+        import imageio_ffmpeg
+        import torch.nn.functional as F
+        from PIL import Image
+        dst = sr_file(clip_file, need)
+        if dst.exists():
+            return dst, 0.0, 0.0, 0
+        frames = read_frames(clip_file)
+        if not frames:
+            raise RuntimeError(f"không đọc được khung hình của {clip_file.name}")
+        frames = frames[:min(361, need or len(frames))]          # the model was trained on clips up to 361 frames
+        n = len(frames)
+        h, w = frames[0].shape[:2]
+        h, w = h - h % 16, w - w % 16
+        scale = 2 if h >= 700 else 2.25                # 1344x768 -> 2688x1536, 848x480 -> about 1904x1080
+        video = [Image.fromarray(np.ascontiguousarray(f[:h, :w])) for f in frames + [frames[-1]] * ((1 - n) % 4)]
+        pipe = _sr_pipe()
+        cuda = torch.cuda.is_available()
+        if cuda:
+            torch.cuda.reset_peak_memory_stats()
+        t0 = time.perf_counter()
+        tmp = dst.with_suffix(".part.mp4")
+        with torch.inference_mode():
+            out = pipe(video=video, resolution_scale=scale, num_inference_steps=2, output_type="pt",
+                       generator=torch.Generator("cuda" if cuda else "cpu").manual_seed(1137 + int(seed))).frames[0][:n]
+            # (frames, channels, height, width) in 0..1 -> scaled to cover 1920x1080, centre crop
+            oh, ow = out.shape[-2:]
+            sc = max(VID_H / oh, VID_W / ow)
+            nh, nw = max(VID_H, int(round(oh * sc))), max(VID_W, int(round(ow * sc)))
+            y0, x0 = (nh - VID_H) // 2, (nw - VID_W) // 2
+            gen = imageio_ffmpeg.write_frames(str(tmp), (VID_W, VID_H), fps=CLIP_FPS, codec="libx264",
+                                              macro_block_size=1, output_params=["-crf", "12", "-preset", "medium"])
+            gen.send(None)
+            for i in range(0, n, 16):
+                x = F.interpolate(out[i:i + 16].float(), size=(nh, nw), mode="bicubic", antialias=True,
+                                  align_corners=False)
+                x = (x[:, :, y0:y0 + VID_H, x0:x0 + VID_W].clamp(0, 1) * 255).round().to(torch.uint8)
+                for f in x.permute(0, 2, 3, 1).cpu().numpy():
+                    gen.send(np.ascontiguousarray(f))
+            gen.close()
+        del out
+        tmp.replace(dst)                               # the file only appears when it is complete
+        return dst, time.perf_counter() - t0, (torch.cuda.max_memory_allocated() / 2**30 if cuda else 0.0), n
+
+    def upscale_units(todo, deadline=None, progress=None):
+        """todo: [(unit, its clip files)]. Returns (units finished, a note for the page). It stops at the deadline,
+        and it stops for good, with the reason, when the model cannot run in this environment."""
+        done = 0
+        for s, parts in todo:
+            if deadline and time.time() > deadline:
+                return done, "Hết thời gian cho phép của lần bấm này; bấm lại để làm tiếp phần còn thiếu."
+            need = s["need"] if len(parts) == 1 else None
+            for f in parts:
+                if sr_file(f, need).exists():
+                    continue
+                try:
+                    _dst, wall, vram, nf = upscale_clip(f, need, seed=int(s.get("seed", 0)) % 100000)
+                except Exception as exc:
+                    free_gpu("sr")
+                    why = f"{type(exc).__name__}: {str(exc)[:400]}"
+                    log_event(stage="upscale", shot=s["id"], error=why)
+                    return done, ("**Model tăng nét không chạy được ở đây, đã dừng bước này.** Bản dựng sẽ dùng cách "
+                                  f"phóng thường cho các clip chưa tăng nét. Lỗi: `{why}`")
+                log_event(stage="upscale", shot=s["id"], frames=nf, wall_s=round(wall, 1),
+                          peak_vram_gib=round(vram, 1))
+            done += 1
+            if progress:
+                progress.update()
+        return done, ""
+
+    return sr_parts, upscale_units
+
+
+@app.cell
+def _(budget_in, clip_in_use, mo, narration, shots, SPEED_MODES, sr_btn, sr_cb, sr_parts, status_begin, status_end,
+      steps_pick, still_path, time, units, upscale_units):
+    # ---------------------------------------------------------------- 7a. model upscaling (optional)
+    mo.stop(narration is None, mo.md("## 7a. Tăng nét clip bằng model (tùy chọn)\n\n_Làm bước 1 trước._"))
     _by = {s["id"]: s for s in shots}
     _modes = [steps_pick.value] + [m for m in SPEED_MODES if m != steps_pick.value]
+    _have = []
+    for _u in units:
+        _got = clip_in_use(_u, still_path(_by, _u["still_id"]), _modes)
+        if _got:
+            _have.append((_u, _got[0]))
+    _todo = [(u, ps) for u, ps in _have if not sr_parts(u, ps)[1]]
+    _msg = ""
+    if sr_btn.value and _todo:
+        status_begin("upscale", len(_todo), "Tăng nét clip bằng model")
+        with mo.status.progress_bar(total=len(_todo), title="Đang tăng nét clip (lần đầu tải 17 GB và biên dịch)",
+                                    show_eta=True, show_rate=True) as _bar:
+            _n, _note = upscale_units(_todo, time.time() + 60 * float(budget_in.value), _bar)
+        status_end(_note or "Đã tăng nét xong", ok=not _note.startswith("**"))
+        _msg = f"Đã tăng nét {_n}/{len(_todo)} clip. {_note}"
+        _todo = [(u, ps) for u, ps in _have if not sr_parts(u, ps)[1]]
+    mo.vstack([
+        mo.md("## 7a. Tăng nét clip bằng model (tùy chọn, thử nghiệm)\n\n"
+              "Mặc định bước 7 phóng clip lên 1080p bằng phép nội suy và làm nét nhẹ. Bước này dùng model Kandinsky 6 "
+              "VSR 2.0 (giấy phép MIT) để vẽ lại chi tiết ở 1080p, từng clip một, và giữ kết quả trên đĩa của phiên. "
+              "**Chưa chạy thử ở đây:** model có thể thêm chi tiết không có trong tranh vẽ, nên hãy tăng nét vài clip, "
+              "dựng thử và so với bản thường trước khi làm cả phim. Lần đầu phải tải 17 GB và biên dịch vài phút; nếu "
+              "môi trường không biên dịch được, bước này tự dừng và báo lý do.\n\n"
+              f"Clip đang dùng: **{len(_have)}/{len(units)}** · đã có bản tăng nét: **{len(_have) - len(_todo)}** · "
+              f"còn lại: **{len(_todo)}** (dừng sau số phút ở ô \"Chạy tối đa\" của bước 5, bấm lại để làm tiếp)."),
+        sr_cb, sr_btn, mo.md(_msg),
+    ])
+    return
+
+
+@app.cell
+def _(AI_DISCLOSURE, build_cues, clip_in_use, FFMPEG, FILM, FPS, free_gpu, json, LINES_VI, loudness, make_thumbnail,
+      MODEL_LABEL, NONCOMMERCIAL, OUT, render, run_ffmpeg, shots, SPEED_MODES, sr_parts, still_path, subprocess, time,
+      units, wrap_cue, write_srt, youtube_notes):
+    # ---------------------------------------------------------------- final render: one function for step 7 and the queue
+    def make_final(narration, mix_info, steps, use_sr=False):
+        """The 1080p master with its subtitles, thumbnails, upload notes, checks and a 540p preview.
+        Returns the report (also written to out/checks.json)."""
+        by = {s["id"]: s for s in shots}
+        modes = [steps] + [m for m in SPEED_MODES if m != steps]
+        final = OUT / f"{FILM['stem']}_clean.mp4"
+        srt = OUT / f"{FILM['stem']}.en.srt"
+        thumb_shot = by.get(FILM["thumb_shot"]) or shots[0]          # the frame the thumbnail is made from
+        thumb_path = OUT / "thumbnail.jpg"
+        used, sharp = {}, set()                    # unit id -> model of its clip; units shown from an upscaled copy
+
+        def _still(s):
+            return still_path(by, s["still_id"])
+
+        def _parts(s):
+            """The clip in use: of the selected speed mode, else of another mode, else brought back from an earlier
+            session (step 0e). A unit without a clip gives a file that does not exist: the render then moves across
+            the start frame and the checks report it."""
+            got = clip_in_use(s, _still(s), modes)
+            if got is None:
+                return [OUT / f"no_clip_{s['id']}.mp4"]
+            used[s["id"]] = got[1]
+            if use_sr:
+                files, ok = sr_parts(s, got[0])
+                if ok:
+                    sharp.add(s["id"])
+                    return files
+            return got[0]
+
+        def _disclosure():
+            video = ", ".join(sorted({MODEL_LABEL.get(m, "a video model used in an earlier session")
+                                      for m in used.values()})) or "none"
+            voice = "VoxCPM2" if narration.get("engine") == "voxcpm" else "Kokoro"
+            music = ("Music was generated with an AI model (MiniMax-Music3)." if "Music 3" in mix_info.get("music", "")
+                     else "Music was synthesised in code or supplied by the channel.")
+            return AI_DISCLOSURE.format(video=video, voice=voice, music=music)
+
+        def _checks(info):
+            rows = []
+
+            def add(name, ok, detail):
+                rows.append((name, ok, detail))
+
+            probe = subprocess.run([FFMPEG, "-hide_banner", "-i", str(final)], capture_output=True, text=True).stderr
+            add("Hình 1920×1080, 24 fps, H.264", "1920x1080" in probe and "h264" in probe and " 24 fps" in probe,
+                "; ".join(l.strip() for l in probe.splitlines() if "Stream" in l)[:220])
+            add("Tiếng AAC stereo 48 kHz", "aac" in probe and "48000 Hz" in probe and "stereo" in probe, "")
+            add("Mọi cảnh đều là clip chuyển động thật", info["moving_shots"] == info["shots"],
+                f"{info['moving_shots']}/{info['shots']} clip có sẵn; chỗ thiếu clip đang dùng tranh lướt")
+            if use_sr:
+                add("Mọi clip đều dùng bản tăng nét bằng model", len(sharp) == info["moving_shots"],
+                    f"{len(sharp)}/{info['moving_shots']} clip; phần còn lại phóng theo cách thường")
+            add("Đủ khung hình", info["frames"] == int(round(narration["total_s"] * FPS)), f"{info['frames']} khung")
+            l = loudness(final)
+            add("Độ to −14 LUFS (±0,5)", abs(l["I"] + 14.0) <= 0.5, f"{l['I']:.1f} LUFS")
+            add("Đỉnh thật ≤ −1,0 dBTP", l["TP"] <= -1.0, f"{l['TP']:.1f} dBTP")
+            err = run_ffmpeg(["-i", final, "-vf", "blackdetect=d=0.6:pix_th=0.08", "-an", "-f", "null", "-"])
+            blacks = [x for x in err.splitlines() if "black_start" in x]
+            inner = [b for b in blacks if 1.5 < float(b.split("black_start:")[1].split()[0]) < narration["total_s"] - 3]
+            add("Không có đoạn đen giữa video", not inner, f"{len(inner)} đoạn" if inner else "")
+            err = run_ffmpeg(["-i", final, "-vf", "freezedetect=n=0.002:d=3", "-an", "-f", "null", "-"])
+            fr = [x for x in err.splitlines() if "freeze_start" in x]
+            add("Không có hình đứng yên quá 3 giây", not fr, f"{len(fr)} đoạn" if fr else "")
+            cues = build_cues(narration)
+            ok_cues = all(c["end"] > c["start"] for c in cues) and all(
+                a["end"] <= b["start"] for a, b in zip(cues, cues[1:]))
+            add("Phụ đề đúng thứ tự, không chồng nhau", ok_cues, f"{len(cues)} phụ đề")
+            # limits of the Netflix English timed-text style guide: 42 characters x 2 lines, 20 characters per
+            # second, at least 20 frames on screen
+            too_long = [c for c in cues if any(len(x) > 42 for x in wrap_cue(c["text"]).split("\n"))]
+            add("Phụ đề: tối đa 2 dòng, mỗi dòng ≤ 42 ký tự", not too_long,
+                f"{len(too_long)} phụ đề quá dài" if too_long else "")
+            too_fast = [c for c in cues if len(c["text"]) / max(0.01, c["end"] - c["start"]) > 20]
+            add("Phụ đề: đọc kịp (≤ 20 ký tự/giây; cho phép 5% số phụ đề vượt)", len(too_fast) <= 0.05 * len(cues),
+                f"{len(too_fast)}/{len(cues)} phụ đề nhanh hơn 20 ký tự/giây")
+            too_short = [c for c in cues if c["end"] - c["start"] < 20 / 24]
+            add("Phụ đề: mỗi phụ đề hiện ít nhất 20 khung", not too_short,
+                f"{len(too_short)} phụ đề quá ngắn" if too_short else "")
+            add("Có ghi chú AI trong metadata", "comment" in probe.lower(), "")
+            nc = sorted(i for i, m in used.items() if m in NONCOMMERCIAL)
+            lic = sorted({NONCOMMERCIAL[used[i]] for i in nc})
+            unknown = sorted(i for i, m in used.items() if m not in MODEL_LABEL)
+            add("Mọi model được phép đăng kiếm tiền toàn cầu", not nc and not unknown,
+                "; ".join(x for x in (
+                    f"{len(nc)} cảnh dùng model giấy phép hạn chế: {'; '.join(lic)}. Chỉ để thử nghiệm; xem lại giấy "
+                    "phép trước khi đăng." if nc else "",
+                    f"{len(unknown)} cảnh dùng clip của phiên trước mà gói không ghi model nào đã làm ra: tự đối "
+                    "chiếu trước khi đăng." if unknown else "") if x))
+            return rows, l
+
+        free_gpu("h3_gen", "h3_gen_model", "video", "video_tr", "sr")    # the GPU resize needs a few GB
+        t0 = time.perf_counter()
+        info = render(units, narration, _parts, _still, mix_info["mix"], final, _disclosure)
+        write_srt(build_cues(narration), srt)
+        write_srt(build_cues(narration, LINES_VI), srt.with_name(srt.name.replace(".en.", ".vi.")))
+        make_thumbnail(_still(thumb_shot), thumb_path)
+        make_thumbnail(_still(thumb_shot), thumb_path.with_name("thumbnail_no_text.jpg"), "", "")
+        rows, loud = _checks(info)
+        all_ok = all(ok for _, ok, _ in rows)
+        youtube_notes(narration, OUT / "youtube_upload.md", all_ok, _disclosure(),
+                      sorted({NONCOMMERCIAL[m] for m in used.values() if m in NONCOMMERCIAL})
+                      + (["Nhạc: MiniMax-Music3 Community License (được dùng thương mại có điều kiện: phải ghi tên "
+                          "MiniMax-Music3; xem lại trước khi đăng)"] if "Music 3" in mix_info.get("music", "") else []))
+        run_ffmpeg(["-i", final, "-vf", "scale=960:540:flags=lanczos", "-c:v", "libx264", "-preset", "fast",
+                    "-crf", 27, "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", OUT / "preview_540p.mp4"])
+        report = {"rows": rows, "all_ok": all_ok, "wall_s": round(time.perf_counter() - t0),
+                  "size_mb": round(final.stat().st_size / 1e6, 1), "loudness": loud, "upscaled": len(sharp)}
+        (OUT / "checks.json").write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
+        return report
+
+    def report_table(report):
+        return "| Kiểm tra | Kết quả | Chi tiết |\n|---|---|---|\n" + "\n".join(
+            f"| {n} | {'ĐẠT' if ok else '**KHÔNG ĐẠT**'} | {d} |" for n, ok, d in report["rows"])
+
+    return make_final, report_table
+
+
+@app.cell
+def _(error_report, FILM, make_final, mix_info, mo, narration, OUT, read_json, render_btn, report_table, sr_cb,
+      steps_pick):
+    # ---------------------------------------------------------------- 7. final render + checks
+    mo.stop(narration is None or mix_info is None, mo.md("## 7. Dựng video cuối\n\n_Làm bước 1 và 6 trước._"))
     final = OUT / f"{FILM['stem']}_clean.mp4"
     srt = OUT / f"{FILM['stem']}.en.srt"
-    _thumb_shot = _by.get(FILM["thumb_shot"]) or shots[0]         # the frame the thumbnail is made from
     thumb_path = OUT / "thumbnail.jpg"
     notes = OUT / "youtube_upload.md"
     report = None
-    _used = {}                                   # shot id -> transformer used for its clips
-
-    def _parts(s):
-        """Clips of the selected speed mode; if that shot was made in another mode, use those."""
-        for m in _modes:
-            ps = shot_parts_on_disk(s, still_path(_by, s["still_id"]), m)
-            if all(p.exists() for p in ps):
-                _used[s["id"]] = SPEED_MODES[m][3]
-                return ps
-        return shot_parts_on_disk(s, still_path(_by, s["still_id"]), _modes[0])
-
-    def _still(s):
-        return still_path(_by, s["still_id"])
-
-    def _disclosure():
-        video = ", ".join(sorted({MODEL_LABEL[m] for m in _used.values()})) or "none"
-        voice = "VoxCPM2" if narration.get("engine") == "voxcpm" else "Kokoro"
-        music = ("Music was generated with an AI model (MiniMax-Music3)." if "Music 3" in mix_info.get("music", "")
-                 else "Music was synthesised in code or supplied by the channel.")
-        return AI_DISCLOSURE.format(video=video, voice=voice, music=music)
-
-    def _checks(info):
-        rows = []
-
-        def add(name, ok, detail):
-            rows.append((name, ok, detail))
-
-        probe = subprocess.run([FFMPEG, "-hide_banner", "-i", str(final)], capture_output=True, text=True).stderr
-        add("Hình 1920×1080, 24 fps, H.264", "1920x1080" in probe and "h264" in probe and " 24 fps" in probe,
-            "; ".join(l.strip() for l in probe.splitlines() if "Stream" in l)[:220])
-        add("Tiếng AAC stereo 48 kHz", "aac" in probe and "48000 Hz" in probe and "stereo" in probe, "")
-        add("Mọi cảnh đều là clip chuyển động thật", info["moving_shots"] == info["shots"],
-            f"{info['moving_shots']}/{info['shots']} clip có sẵn; chỗ thiếu clip đang dùng tranh lướt")
-        add("Đủ khung hình", info["frames"] == int(round(narration["total_s"] * FPS)), f"{info['frames']} khung")
-        l = loudness(final)
-        add("Độ to −14 LUFS (±0,5)", abs(l["I"] + 14.0) <= 0.5, f"{l['I']:.1f} LUFS")
-        add("Đỉnh thật ≤ −1,0 dBTP", l["TP"] <= -1.0, f"{l['TP']:.1f} dBTP")
-        err = run_ffmpeg(["-i", final, "-vf", "blackdetect=d=0.6:pix_th=0.08", "-an", "-f", "null", "-"])
-        blacks = [x for x in err.splitlines() if "black_start" in x]
-        inner = [b for b in blacks if 1.5 < float(b.split("black_start:")[1].split()[0]) < narration["total_s"] - 3]
-        add("Không có đoạn đen giữa video", not inner, f"{len(inner)} đoạn" if inner else "")
-        err = run_ffmpeg(["-i", final, "-vf", "freezedetect=n=0.002:d=3", "-an", "-f", "null", "-"])
-        fr = [x for x in err.splitlines() if "freeze_start" in x]
-        add("Không có hình đứng yên quá 3 giây", not fr, f"{len(fr)} đoạn" if fr else "")
-        cues = build_cues(narration)
-        ok_cues = all(c["end"] > c["start"] for c in cues) and all(
-            a["end"] <= b["start"] for a, b in zip(cues, cues[1:]))
-        add("Phụ đề đúng thứ tự, không chồng nhau", ok_cues, f"{len(cues)} phụ đề")
-        # limits of the Netflix English timed-text style guide: 42 characters x 2 lines, 20 characters per second,
-        # at least 20 frames on screen
-        too_long = [c for c in cues if any(len(x) > 42 for x in wrap_cue(c["text"]).split("\n"))]
-        add("Phụ đề: tối đa 2 dòng, mỗi dòng ≤ 42 ký tự", not too_long,
-            f"{len(too_long)} phụ đề quá dài" if too_long else "")
-        too_fast = [c for c in cues if len(c["text"]) / max(0.01, c["end"] - c["start"]) > 20]
-        add("Phụ đề: đọc kịp (≤ 20 ký tự/giây; cho phép 5% số phụ đề vượt)", len(too_fast) <= 0.05 * len(cues),
-            f"{len(too_fast)}/{len(cues)} phụ đề nhanh hơn 20 ký tự/giây")
-        too_short = [c for c in cues if c["end"] - c["start"] < 20 / 24]
-        add("Phụ đề: mỗi phụ đề hiện ít nhất 20 khung", not too_short,
-            f"{len(too_short)} phụ đề quá ngắn" if too_short else "")
-        add("Có ghi chú AI trong metadata", "comment" in probe.lower(), "")
-        nc = sorted(i for i, m in _used.items() if m in NONCOMMERCIAL)
-        lic = sorted({NONCOMMERCIAL[_used[i]] for i in nc})
-        add("Mọi model được phép đăng kiếm tiền toàn cầu", not nc,
-            f"{len(nc)} cảnh dùng model giấy phép hạn chế: {'; '.join(lic)}. Chỉ để thử nghiệm; xem lại giấy phép "
-            "trước khi đăng." if nc else "")
-        return rows, l
-
     if render_btn.value:
-        free_gpu("h3_gen", "h3_gen_model", "video", "video_tr")      # the GPU resize needs a few GB
         try:
-            _t0 = time.perf_counter()
             with mo.status.spinner(title="Đang dựng video 1080p (vài phút)..."):
-                _info = render(units, narration, _parts, _still, mix_info["mix"], final, _disclosure)
-                write_srt(build_cues(narration), srt)
-                write_srt(build_cues(narration, LINES_VI), srt.with_name(srt.name.replace(".en.", ".vi.")))
-                make_thumbnail(_still(_thumb_shot), thumb_path)
-                make_thumbnail(_still(_thumb_shot), thumb_path.with_name("thumbnail_no_text.jpg"), "", "")
-                _rows, _loud = _checks(_info)
-                _all = all(ok for _, ok, _ in _rows)
-                youtube_notes(narration, notes, _all, _disclosure(),
-                              sorted({NONCOMMERCIAL[m] for m in _used.values() if m in NONCOMMERCIAL})
-                              + (["Nhạc: MiniMax-Music3 Community License (được dùng thương mại có điều kiện: phải "
-                                  "ghi tên MiniMax-Music3; xem lại trước khi đăng)"]
-                                 if "Music 3" in mix_info.get("music", "") else []))
-                run_ffmpeg(["-i", final, "-vf", "scale=960:540:flags=lanczos", "-c:v", "libx264", "-preset", "fast",
-                            "-crf", 27, "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart",
-                            OUT / "preview_540p.mp4"])
-            report = {"rows": _rows, "all_ok": _all, "wall_s": round(time.perf_counter() - _t0),
-                      "size_mb": round(final.stat().st_size / 1e6, 1), "loudness": _loud}
-            (OUT / "checks.json").write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
+                report = make_final(narration, mix_info, steps_pick.value, use_sr=sr_cb.value)
         except Exception:
             mo.stop(True, error_report("render"))
     elif (OUT / "checks.json").exists() and final.exists():
         report = read_json(OUT / "checks.json", None)
 
     if report:
-        _tbl = "| Kiểm tra | Kết quả | Chi tiết |\n|---|---|---|\n" + "\n".join(
-            f"| {n} | {'ĐẠT' if ok else '**KHÔNG ĐẠT**'} | {d} |" for n, ok, d in report["rows"])
         _out = mo.vstack([
             mo.md(f"### {'Tất cả kiểm tra đều đạt' if report['all_ok'] else 'Có mục chưa đạt: xem bảng'}\n\n"
-                  f"Video {report['size_mb']} MB, dựng trong {report['wall_s']} s.\n\n{_tbl}"),
+                  f"Video {report['size_mb']} MB, dựng trong {report['wall_s']} s.\n\n{report_table(report)}"),
             mo.video(src=(OUT / "preview_540p.mp4").read_bytes(), controls=True, width=860)
             if (OUT / "preview_540p.mp4").exists() else mo.md(""),
         ])
     else:
         _out = mo.md("_Chưa dựng._")
     mo.vstack([mo.md("## 7. Dựng video cuối\n\n1920×1080, 24 khung/giây, không đốt chữ (phụ đề nằm ở file .srt riêng "
-                     "để tải lên YouTube). Cảnh chưa có clip sẽ tạm dùng tranh lướt và bị báo **KHÔNG ĐẠT**."),
+                     "để tải lên YouTube). Cảnh chưa có clip sẽ tạm dùng tranh lướt và bị báo **KHÔNG ĐẠT**. Clip "
+                     "lấy lại từ phiên trước (bước 0e) được dùng như clip làm trong phiên này."),
                render_btn, _out])
     return final, notes, srt, thumb_path
 
@@ -4223,6 +4838,19 @@ def _(AUDIO, CLIPS, FFMPEG, FILM, FRONTEND_CFG, Image, OUT, SESSION, STILLS, SYN
             except Exception:
                 return path.read_bytes(), path.suffix.lower()
 
+        def _flac_bytes(wav_path, tag):
+            """Lossless copy for step 0e of a later session (the .m4a beside it is what the studio plays)."""
+            fl = tmp / f"{tag}.flac"
+            try:
+                if not fl.exists() or fl.stat().st_mtime_ns < wav_path.stat().st_mtime_ns:
+                    r = subprocess.run([FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-i", str(wav_path),
+                                        "-c:a", "flac", str(fl)], capture_output=True, text=True, timeout=300)
+                    if r.returncode != 0 or not fl.exists():
+                        return None
+                return fl.read_bytes()
+            except Exception:
+                return None
+
         def _audio_bytes(wav_path, tag):
             m4a = tmp / f"{tag}.m4a"
             try:
@@ -4264,6 +4892,7 @@ def _(AUDIO, CLIPS, FFMPEG, FILM, FRONTEND_CFG, Image, OUT, SESSION, STILLS, SYN
             "log": None,
             "checks": read_json(OUT / "checks.json", None),
             "h3Prompts": read_json(WORK / "h3_prompts.json", {}),
+            "lossless": {"narration": None, "scores": {}},
         }
 
         with _fe_zf.ZipFile(target, "w", _fe_zf.ZIP_STORED) as z:
@@ -4286,6 +4915,10 @@ def _(AUDIO, CLIPS, FFMPEG, FILM, FRONTEND_CFG, Image, OUT, SESSION, STILLS, SYN
                     rel = f"audio/narration{aext}"
                     z.writestr(rel, ab)
                     manifest["narrationAudio"] = rel
+                    fb = _flac_bytes(wpath, "narration")
+                    if fb:
+                        z.writestr("lossless/narration.flac", fb)
+                        manifest["lossless"]["narration"] = "lossless/narration.flac"
                     _hold(wpath)
 
             mix_info = read_json(AUDIO / "mix.json", None)
@@ -4320,6 +4953,10 @@ def _(AUDIO, CLIPS, FFMPEG, FILM, FRONTEND_CFG, Image, OUT, SESSION, STILLS, SYN
                     rel = f"score/sec{sec_id}{aext}"
                     z.writestr(rel, ab)
                     manifest["scores"][sec_id] = rel
+                    fb = _flac_bytes(sp, f"sec{sec_id}")
+                    if fb:
+                        z.writestr(f"lossless/sec{sec_id}.flac", fb)
+                        manifest["lossless"]["scores"][sec_id] = f"lossless/sec{sec_id}.flac"
                     _hold(sp)
 
             still_map = _newest_by_key(
@@ -4328,7 +4965,8 @@ def _(AUDIO, CLIPS, FFMPEG, FILM, FRONTEND_CFG, Image, OUT, SESSION, STILLS, SYN
             )
             for up in UPLOAD.glob("*.png"):
                 m = _fe_re.match(r"^(L\d+[a-f]?)\.png$", up.name, _fe_re.I)
-                if m and not (UPLOAD / f"{up.stem}.from_package").exists():     # frames the studio sent stay at home
+                if m and not (UPLOAD / f"{up.stem}.from_package").exists() \
+                        and not (UPLOAD / f"{up.stem}.restored").exists():        # frames the studio sent stay at home
                     still_map[m.group(1)[0].upper() + m.group(1)[1:]] = up
             for sid, sp in sorted(still_map.items()):
                 if not _fresh(sp):
@@ -4340,7 +4978,8 @@ def _(AUDIO, CLIPS, FFMPEG, FILM, FRONTEND_CFG, Image, OUT, SESSION, STILLS, SYN
                 _hold(sp)
 
             sheet_map = _newest_by_key(
-                list(STILLS.glob("sheet_*.png")) + list(UPLOAD.glob("sheet_*.png")),
+                list(STILLS.glob("sheet_*.png"))
+                + [f for f in UPLOAD.glob("sheet_*.png") if not f.with_suffix(".restored").exists()],
                 _fe_re.compile(r"^sheet_([a-z0-9]+)(?:_[a-f0-9]+)?\.png$", _fe_re.I),
             )
             for cid, sp in sorted(sheet_map.items()):
@@ -4445,11 +5084,12 @@ def _(AUDIO, CLIPS, FFMPEG, FILM, FRONTEND_CFG, Image, OUT, SESSION, STILLS, SYN
 
 
 @app.cell
-def _(amb_pick, AUDIO, budget_in, build_frontend_zip, build_mix, CHARACTERS, clip_audio_files, director_cb,
-      draw_sheets, draw_stills, encode_prompts, error_report, fe_run_btn, flush_writes, FRONTEND_CFG,
-      H3_MODELS, h3_run, json, log_event, make_clip_part, make_score, mo, music_pick, narration, read_json, SCORE,
-      score_files, ship_results, shot_parts_on_disk, shots, SPEED_MODES, status_begin, status_end, steps_pick,
-      still_path, thumb, time, torch, units, video_prompt, WORK):
+def _(amb_pick, AUDIO, budget_in, build_frontend_zip, build_mix, CHARACTERS, clip_audio_files, clip_in_use,
+      director_cb, draw_sheets, draw_stills, encode_prompts, error_report, fe_run_btn, FILM, flush_writes, FRONTEND_CFG,
+      H3_MODELS, h3_run, json, lib_clip, lib_forget_stills, log_event, make_clip_part, make_final, make_score, mo,
+      music_pick, narration, OUT, read_json, report_table, SCORE, score_files, ship_results, shot_parts_on_disk,
+      shots, SPEED_MODES, sr_cb, sr_parts, status_begin, status_end, steps_pick, still_path, thumb, time, torch,
+      units, upscale_units, video_prompt, WORK):
     # ---------------------------------------------------------------- 7b. guided runner for frontend queue
     mo.stop(not fe_run_btn.value, mo.md(""))
     _fp = FRONTEND_CFG["plan"]
@@ -4460,6 +5100,7 @@ def _(amb_pick, AUDIO, budget_in, build_frontend_zip, build_mix, CHARACTERS, cli
     _logs = [f"- **Giọng đọc:** đã sẵn sàng ({narration['total_s']:.1f} s, giọng `{narration['voice']}`)."]
     _preview_stills = []
     _preview_clips = []
+    _final_out = mo.md("")
 
     def _fe_units(ids):
         return [u for u in units if u["id"] in ids or any(m["id"] in ids for m in u.get("members", []))]
@@ -4488,6 +5129,8 @@ def _(amb_pick, AUDIO, budget_in, build_frontend_zip, build_mix, CHARACTERS, cli
                 _cur.update(_bump)
                 (WORK / _fname).write_text(json.dumps(_cur), encoding="utf-8")
                 _logs.append(f"- **Bản làm lại:** {', '.join(f'{_k} (lần {_n + 1})' for _k, _n in sorted(_bump.items()))}.")
+        # frames queued to be drawn again must not be shadowed by the copy brought back in step 0e
+        lib_forget_stills(list((_fp["redo"].get("stills") or {})) + ["sheet_" + _x for _x in _fp["sheet_ids"]])
         _need_sheets = set(_fp["sheet_ids"])
         if SPEED_MODES[_steps][3] == "pika_ref":
             _need_sheets |= set(CHARACTERS)
@@ -4498,7 +5141,8 @@ def _(amb_pick, AUDIO, budget_in, build_frontend_zip, build_mix, CHARACTERS, cli
 
         _clip_targets = set(_fp["clip_ids"]) | set(_fp["director_ids"])
         _run_units = (
-            [u for u in units if not (_fe_still(u).exists() and all(p.exists() for p in shot_parts_on_disk(u, _fe_still(u), _steps)))]
+            [u for u in units if not (_fe_still(u).exists() and (
+                all(p.exists() for p in shot_parts_on_disk(u, _fe_still(u), _steps)) or lib_clip(u["id"]) is not None))]
             if _fp["want_all_clips"] else (_fe_units(_clip_targets) if _clip_targets else [])
         )
         _still_targets = set()
@@ -4567,7 +5211,24 @@ def _(amb_pick, AUDIO, budget_in, build_frontend_zip, build_mix, CHARACTERS, cli
                 if _f.exists():
                     _preview_clips.append(mo.vstack([mo.md(f"**{_u['id']}**"), mo.video(src=_f.read_bytes(), controls=True, loop=True, width=360)]))
 
-        if _fp["want_mix"] or _fp["want_render"]:
+        _again_secs = set(_fp["score_ids"])
+        if _again_secs and music_pick.value == "model":
+            # sections asked to be composed again: move their counters on to the take the studio is waiting for
+            # (once per source file: pressing the button again must not compose them a third time)
+            _smark = SCORE / f"again_{FILM['source_id'] or 'file'}.done"
+            if not _smark.exists():
+                SCORE.mkdir(parents=True, exist_ok=True)
+                _cur = read_json(SCORE / "redo.json", {})
+                for _sec in _again_secs:
+                    _cur[str(_sec)] = max(int(_cur.get(str(_sec), 0)) + 1,
+                                          int((_fp["redo"].get("scores") or {}).get(str(_sec), 0)))
+                (SCORE / "redo.json").write_text(json.dumps(_cur), encoding="utf-8")
+                _smark.write_text("1", encoding="utf-8")
+            status_begin("score", len(_again_secs), "Soạn lại nhạc")
+            with mo.status.spinner(title="Đang soạn lại nhạc các phần đã chọn..."):
+                _nsc = make_score(narration, only=_again_secs)
+            _logs.append(f"- **Nhạc:** đã soạn lại {_nsc} phần ({', '.join(str(_x) for _x in sorted(_again_secs))}).")
+        if _fp["want_mix"] or _fp["want_render"] or _again_secs:
             if music_pick.value == "model":
                 with mo.status.spinner(title="Đang kiểm tra / soạn nhạc nền..."):
                     make_score(narration)
@@ -4580,9 +5241,36 @@ def _(amb_pick, AUDIO, budget_in, build_frontend_zip, build_mix, CHARACTERS, cli
             with mo.status.spinner(title="Đang trộn âm thanh..."):
                 _mi = build_mix(narration, amb_pick.value, _clip_audio, {_k: _v[0] for _k, _v in _score.items()})
             _l = _mi["loudness"]
-            _logs.append(f"- **Trộn âm thanh:** xong ({_l['I']:.1f} LUFS, đỉnh {_l['TP']:.1f} dBTP).")
+            _logs.append(f"- **Trộn âm thanh:** xong ({_l['I']:.1f} LUFS, đỉnh {_l['TP']:.1f} dBTP)."
+                         + (f" Không có hiệu ứng tên: {', '.join(_mi['sfx_unknown'])}." if _mi.get("sfx_unknown") else ""))
+            _want_sr = bool(_fp["want_upscale"] or sr_cb.value)
+            if _fp["want_render"] and _want_sr:
+                _modes = [_steps] + [m for m in SPEED_MODES if m != _steps]
+                _sr_todo = []
+                for _u in units:
+                    _got = clip_in_use(_u, _fe_still(_u), _modes)
+                    if _got and not sr_parts(_u, _got[0])[1]:
+                        _sr_todo.append((_u, _got[0]))
+                if _sr_todo:
+                    status_begin("upscale", len(_sr_todo), "Tăng nét clip bằng model")
+                    with mo.status.progress_bar(total=len(_sr_todo), title="Đang tăng nét clip bằng model",
+                                                show_eta=True, show_rate=True) as _bar:
+                        _nsr, _srnote = upscale_units(_sr_todo, time.time() + 60 * float(budget_in.value), _bar)
+                    _logs.append(f"- **Tăng nét:** {_nsr}/{len(_sr_todo)} clip. {_srnote}")
             if _fp["want_render"]:
-                _logs.append("- **Dựng video cuối:** bấm nút **7. Dựng video cuối + kiểm tra** ở ngay trên để dựng MP4 1080p.")
+                status_begin("render", 1, "Dựng video 1080p")
+                with mo.status.spinner(title="Đang dựng video 1080p và kiểm tra (vài phút)..."):
+                    _rep = make_final(narration, _mi, _steps, use_sr=_want_sr)
+                log_event(stage="render", wall_s=_rep["wall_s"])
+                _logs.append(f"- **Video cuối:** {_rep['size_mb']} MB, dựng trong {_rep['wall_s']} s, "
+                             + ("mọi kiểm tra đều đạt." if _rep["all_ok"] else "**có mục kiểm tra chưa đạt (bảng bên dưới).**")
+                             + " Mục 7 và 8 phía trên/dưới chỉ hiện kết quả mới sau khi các ô đó chạy lại; file đã có "
+                               "trong gói kết quả.")
+                _final_out = mo.vstack([
+                    mo.md(report_table(_rep)),
+                    mo.video(src=(OUT / "preview_540p.mp4").read_bytes(), controls=True, width=720)
+                    if (OUT / "preview_540p.mp4").exists() else mo.md(""),
+                ])
     except Exception:
         status_end("Dừng vì lỗi ở hàng đợi", ok=False)
         mo.stop(True, error_report("frontend_queue"))
@@ -4602,6 +5290,7 @@ def _(amb_pick, AUDIO, budget_in, build_frontend_zip, build_mix, CHARACTERS, cli
         mo.hstack(_dl, justify="start", wrap=True),
         mo.hstack(_preview_stills, wrap=True) if _preview_stills else mo.md(""),
         mo.hstack(_preview_clips, wrap=True) if _preview_clips else mo.md(""),
+        _final_out,
     ])
     return
 

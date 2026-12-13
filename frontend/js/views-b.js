@@ -217,6 +217,7 @@
           h("label.field", "Mô tả bằng lời (cho người làm phim)"), area(st.look, 3, (v) => setStyle({ look: v }), "Chất liệu, màu, ánh sáng, cảm giác chung."),
           h("label.field", "Câu tả phong cách cho model vẽ (tiếng Anh, chép vào mọi tranh)"), area(P.style, 6, (v) => A.setProduction({ style: v }), "Ví dụ: Traditional ink-wash and gouache illustration, muted earth palette…"),
           h("label.field", "Câu giữ phong cách khi tranh chuyển động (tiếng Anh, cho model video)"), area(P.videoStyle, 3, (v) => A.setProduction({ videoStyle: v }), "Để trống: notebook dùng câu mặc định của nó."),
+          h("label.field", "Chất liệu hình trong kịch bản từng clip (tiếng Anh, vài chữ)"), area((p.production || {}).clipLook, 2, (v) => A.setProduction({ clipLook: v }), "Để trống: lấy phần đầu của câu tả phong cách ở trên. Ví dụ: hand-painted ink-wash and gouache illustration"),
           h("label.field", "Điều phải tránh (bằng lời)"), area(st.avoid, 2, (v) => setStyle({ avoid: v })),
           h("label.field", "Từ khóa loại trừ cho model video (tiếng Anh)"), area(P.negative, 3, (v) => A.setProduction({ negative: v }), "Để trống: notebook dùng danh sách mặc định.")),
         h("div.card.pad", h("h3", "Bảng màu và màu nhận diện"),
@@ -235,7 +236,8 @@
   };
 
   // ------------------------------------------------------------------ sound
-  const MIX_TOOLS = [["voice", "Giọng kể", -24, 12, 0.5, 0, " dB"], ["music", "Nhạc nền", -24, 12, 0.5, 0, " dB"], ["effects", "Tiếng cảnh và hiệu ứng", -24, 12, 0.5, 0, " dB"],
+  const MIX_TOOLS = [["voice", "Giọng kể", -24, 12, 0.5, 0, " dB"], ["music", "Nhạc nền", -24, 12, 0.5, 0, " dB"], ["effects", "Tiếng nền và hiệu ứng", -24, 12, 0.5, 0, " dB"],
+    ["scene", "Tiếng cảnh của clip", -24, 12, 0.5, 0, " dB"],
     ["musicFade", "Nhạc vào dần", 0, 10, 0.5, 0, " s"], ["target", "Âm lượng đích", -18, -12, 0.5, -14, " LUFS"]];
   let mixDraft = { key: "", recipe: {} };
   A.views.sound = function (p) {
@@ -250,24 +252,60 @@
     const lex = (P.lexicon || []).map((x) => x[0] + " = " + x[1]).join("\n");
     const readLex = (text) => text.split("\n").map((l) => l.split("=").map((x) => x.trim())).filter((x) => x.length === 2 && x[0] && x[1]);
     const briefs = A.scoreBrief(p);
+    const localLoud = med.mixLocal && med.mixLocalInfo && med.mixLocalInfo.loudness ? med.mixLocalInfo.loudness : null;
     // ---- a new mix on this machine from the separate tracks of the last molab run
     if (mixDraft.key !== p.id) mixDraft = { key: p.id, recipe: JSON.parse(JSON.stringify((p.edits || {}).mix || {})) };
     const r = mixDraft.recipe, stems = med.stems && med.stems.files, job = on ? A.jobFor("remix") : null;
+    // packages made by the current notebook keep the sound of the clips apart from the effects
+    const split = !!(stems && stems.scene);
+    const tools = MIX_TOOLS.filter((sp) => sp[0] !== "scene" || split).map((sp) => (sp[0] === "effects" && !split ? ["effects", "Tiếng cảnh và hiệu ứng"].concat(sp.slice(2)) : sp));
+    const sceneSegs = () => {
+      const by = Object.assign({}, p.shotById, Object.fromEntries(p.units.map((u) => [u.id, u])));
+      return Object.keys(med.clips).filter((id) => by[id] && med.clips[id].src).map((id) => { const u = by[id], c = med.clips[id];
+        return { id, startFrame: Math.round(u.start * 24), frames: Math.max(1, Math.round(u.end * 24) - Math.round(u.start * 24)), video: c.src, audio: c.audioSrc || null,
+          int: u.int || (p.lines[u.line] || {}).int || 3 }; });
+    };
     const remix = async () => {
-      const rec = JSON.parse(JSON.stringify(r));
+      const rec = JSON.parse(JSON.stringify(r)), body = { recipe: rec, stems };
+      if (rec.rebuildScene && split) body.scene = { totalFrames: Math.round(p.total * 24), segments: sceneSegs() };
       A.setEdit("mix", null, Object.keys(rec).length ? rec : null);
-      try { await A.localJob("remix", { recipe: rec, stems }); } catch (e) { A.toast(e.message); }
+      try { await A.localJob("remix", body); } catch (e) { A.toast(e.message); }
       A.render();
     };
+    const ownFx = own.sfx || [], fxFiles = med.sfxFiles || {};
+    const setFx = (list) => A.setProduction({ sfx: list });
+    const fxPatch = (k, patch) => setFx(ownFx.map((e, j) => (j === k ? Object.assign({}, e, patch) : e)));
+    const fxName = h("input.input", { placeholder: "Tên hiệu ứng, ví dụ: Tiếng chiêng", style: { width: "230px" } });
+    const addFx = () => {
+      const name = fxName.value.trim(); if (!name) return;
+      const id = (name.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 24)) || "fx" + (ownFx.length + 1);
+      if (ownFx.some((e) => e.id === id)) { A.toast("Phim này đã có hiệu ứng tên đó."); return; }
+      setFx(ownFx.concat([{ id, name, words: "", gain: 0, offset: 0 }])); A.render();
+    };
+    const fxRow = (e, k) => { const file = fxFiles[e.id];
+      return h("tr", h("td", { style: { verticalAlign: "top" } }, h("b", e.name || e.id), h("div.dim", e.id + " · " + ((fxUse[e.id] || []).length) + " lần")),
+        h("td", A.field.area(e.words, 2, (v) => fxPatch(k, { words: v }), "Tả tiếng này bằng tiếng Anh để model video cũng tạo tiếng khớp, ví dụ: A bronze gong rings out.")),
+        h("td", h("input.input", { type: "number", step: 1, min: -24, max: 12, value: e.gain || 0, title: "Mức so với giọng kể (dB)", style: { width: "64px" }, onchange: (ev) => { fxPatch(k, { gain: Math.max(-24, Math.min(12, +ev.target.value || 0)) }); A.renderSoon(); } })),
+        h("td", h("input.input", { type: "number", step: 0.1, min: -3, max: 5, value: e.offset || 0, title: "Lệch so với cuối câu (giây)", style: { width: "64px" }, onchange: (ev) => { fxPatch(k, { offset: Math.max(-3, Math.min(5, +ev.target.value || 0)) }); A.renderSoon(); } })),
+        h("td", { style: { verticalAlign: "top" } }, file ? [h("audio.audio-mini", { src: A.mediaUrl(file.src), controls: true }), h("div.dim", A.size(file.size))] : h("div.dim", "chưa có file: chỉ dùng lời tả làm gợi ý tiếng cho model video"),
+          on ? h("div.row", { style: { gap: "6px", marginTop: "4px" } },
+            A.btn(file ? "Đổi file" : "Chọn file", { small: true, icon: "upload", onclick: () => A.pickFile(".mp3,.wav,.m4a,.ogg,.flac", async (f) => { await A.uploadTo("upload-sfx", f, { id: e.id }); A.toast("Đã nhận " + f.name + ". File đi theo lần xuất nguồn tới."); }) }),
+            A.btn("Gỡ", { small: true, kind: "ghost", title: "Bỏ hiệu ứng này khỏi phim (file trên máy cũng bị bỏ)", onclick: async () => { setFx(ownFx.filter((x, j) => j !== k)); if (file) { try { await A.dropLocal("sfx", e.id); } catch (err) { A.toast(err.message); } } A.render(); } })) : null));
+    };
     const mixTools = !on ? null : !stems || !stems.voice ? h("div.dim", { style: { marginTop: "10px" } }, "Chưa có các rãnh tiếng riêng (giọng, nhạc, hiệu ứng). Chúng nằm trong gói kết quả sau khi bước âm thanh chạy trên molab; có rồi thì trộn lại được ngay trên máy này.")
-      : h("div.tools", h("h4", "Trộn lại từ các rãnh riêng của lần chạy " + med.stems.run), MIX_TOOLS.map((sp) => A.slider(r, sp)),
-        h("div.checks", A.check(r, "mute_music", "Tắt nhạc"), A.check(r, "mute_effects", "Tắt tiếng cảnh và hiệu ứng")),
+      : h("div.tools", h("h4", "Trộn lại từ các rãnh riêng của lần chạy " + med.stems.run), tools.map((sp) => A.slider(r, sp)),
+        h("div.checks", A.check(r, "mute_music", "Tắt nhạc"), A.check(r, "mute_effects", split ? "Tắt tiếng nền và hiệu ứng" : "Tắt tiếng cảnh và hiệu ứng"),
+          split ? A.check(r, "mute_scene", "Tắt tiếng cảnh") : null,
+          split ? A.check(r, "rebuildScene", "Dựng lại tiếng cảnh từ các clip đang dùng") : null,
+          A.check(r, "duck", "Nhạc tự lùi khi có giọng kể")),
         h("div.row", { style: { marginTop: "6px" } },
           A.btn(r.musicFile ? "Đổi file nhạc" : "Dùng file nhạc của tôi", { icon: "upload", onclick: () => A.pickFile(".mp3,.wav,.m4a,.ogg,.flac", async (f) => { const res = await A.uploadTo("upload-music", f); r.musicFile = res.src; A.toast("Đã nhận " + f.name + ". Bấm Trộn lại để dùng."); A.render(); }) }),
           r.musicFile ? [h("span.dim", "đang thay nhạc bằng file của bạn"), A.btn("Dùng lại nhạc của molab", { small: true, kind: "ghost", onclick: () => { delete r.musicFile; A.render(); } })] : null),
         h("div.row", { style: { marginTop: "10px" } }, A.btn(job ? "Đang trộn…" : "Trộn lại", { kind: "primary", disabled: !!job, onclick: remix }),
           med.mixLocal ? A.btn("Bỏ bản trộn lại", { kind: "danger", onclick: async () => { mixDraft.key = ""; A.setEdit("mix", null, null); try { await A.dropLocal("mix", "mix"); } catch (e) { A.toast(e.message); } } }) : null, A.where("local")),
-        h("div.dim", { style: { marginTop: "6px" } }, "Các rãnh riêng là của lần chạy âm thanh gần nhất. Clip tạo lại sau lần đó chưa có tiếng cảnh mới trong bản trộn này: muốn có thì xếp hàng trộn lại trên molab."));
+        h("div.dim", { style: { marginTop: "6px" } }, split
+          ? "Giọng, nhạc, tiếng nền và hiệu ứng là của lần chạy âm thanh gần nhất. Tiếng cảnh thì dựng lại được ngay ở đây từ các clip đang dùng (clip mới nhận về, bản khác được chọn, clip đã chỉnh trên máy): đánh dấu ô ở trên rồi bấm Trộn lại. Mỗi clip được đưa về một mức theo độ căng của cảnh; chỗ nối giữa hai clip là cắt thẳng có làm mềm, không chồng nửa giây như bản của molab."
+          : "Các rãnh này là của gói kiểu cũ: tiếng cảnh nằm chung với hiệu ứng, nên clip tạo lại sau đó chưa có tiếng mới ở đây. Chạy bước âm thanh trên molab một lần bằng notebook hiện tại, từ đó tiếng cảnh dựng lại được trên máy này."));
     return h("div",
       h("div.grid.cols-2",
         h("div.card.pad", h("h3", "Giọng kể", h("small", U.optName("voice", p.settings.voice))),
@@ -281,11 +319,13 @@
             h("div", { style: { background: "none" } }, h("label.field", "Giọng Kokoro của phim này"), A.field.line(own.voice, (v) => A.setProduction({ voice: v }), "Để trống: bm_george")),
             h("div", { style: { background: "none" } }, h("label.field", "Mã ngôn ngữ của giọng"), A.field.line(own.voiceLang, (v) => A.setProduction({ voiceLang: v }), "Để trống: b (tiếng Anh giọng Anh)"))),
           h("label.field", "Cách đọc tên riêng, mỗi dòng: từ = cách đọc"), A.field.area(lex, 4, (v) => A.setProduction({ lexicon: readLex(v) }), "Thánh Gióng = Tine Zom"),
-          h("div.row", { style: { marginTop: "10px" } }, A.btn("Đọc lại cả phim", { onclick: () => A.needMachine("narration", "Cả phim") }), A.where("molab")),
-          h("div.dim", { style: { marginTop: "6px" } }, "Đọc lại làm đổi độ dài từng câu, nên vị trí các cảnh và bản trộn phải làm lại theo.")),
+          h("div.row", { style: { marginTop: "10px" } }, A.btn("Đọc lại cả phim", { onclick: () => A.needMachine("narration", "Đọc lại cả phim") }), A.where("molab")),
+          h("div.dim", { style: { marginTop: "6px" } }, "Sửa câu chữ, cách đọc tên riêng hoặc giọng thì notebook tự đọc lại. Nút này buộc đọc lại khi không sửa gì (với VoxCPM là một lượt đọc khác). Đọc lại làm đổi độ dài từng câu, nên clip của những cảnh đổi độ dài và bản trộn phải làm lại theo.")),
         h("div.card.pad", h("h3", "Bản trộn", h("small", med.mixLocal ? "đang dùng bản trộn lại trên máy này" : loud ? "số đo của lần chạy trên molab" : "đích của bước trộn")),
           h("table.tbl", h("tbody",
-            h("tr", h("td", "Âm lượng cả phim"), h("td.num", loud && !med.mixLocal ? n1(loud.I) + " LUFS" : (med.mixLocal && med.mixRecipe ? "đích " + n1(med.mixRecipe.target == null ? -14 : med.mixRecipe.target) + " LUFS" : "đích −14 LUFS"))),
+            h("tr", h("td", "Âm lượng cả phim"), h("td.num", localLoud ? n1(localLoud.I) + " LUFS, đỉnh " + n1(localLoud.TP) + " dBTP (đo trên máy này)"
+              : loud && !med.mixLocal ? n1(loud.I) + " LUFS" : (med.mixLocal && med.mixRecipe ? "đích " + n1(med.mixRecipe.target == null ? -14 : med.mixRecipe.target) + " LUFS" : "đích −14 LUFS"))),
+            med.mixLocalInfo && med.mixLocalInfo.sceneRebuilt ? h("tr", h("td", "Tiếng cảnh dựng lại trên máy này"), h("td.num", med.mixLocalInfo.sceneRebuilt + " clip")) : null,
             loud ? h("tr", h("td", "Đỉnh thật và dải động của bản molab"), h("td.num", n1(loud.TP) + " dBTP · LRA " + n1(loud.LRA))) : null,
             loud ? h("tr", h("td", "Cảnh dùng tiếng do model video tạo"), h("td.num", (med.mixInfo.h3_sound_shots || 0) + " cảnh")) : null,
             loud ? h("tr", h("td", "Nguồn nhạc"), h("td.num", med.mixInfo.music || "–")) : null)),
@@ -294,18 +334,27 @@
           h("div.tools", h("h4", "Cần model: làm trên molab"), h("div.row", A.btn("Soạn nhạc và trộn lại", { onclick: () => A.needMachine("mix", "Cả phim") }), A.where("molab")))),
         h("div.card.pad", h("h3", "Nhạc nền", h("small", U.optName("music", p.settings.music))),
           h("label.field", "Chất nhạc chung của phim (tiếng Anh, cho model soạn nhạc)"), A.field.area(P.scoreStyle, 3, (v) => A.setProduction({ scoreStyle: v }), "Để trống: notebook dùng mô tả mặc định. Ví dụ: Instrumental film score, no vocals…"),
-          h("table.tbl", { style: { marginTop: "10px" } }, h("thead", h("tr", h("th", "Phần"), h("th", "Yêu cầu nhạc cho phần này"), h("th", "Nghe"))),
+          h("table.tbl", { style: { marginTop: "10px" } }, h("thead", h("tr", h("th", "Phần"), h("th", "Yêu cầu nhạc cho phần này"), h("th", "Tiếng nền"), h("th", "Nghe"))),
             h("tbody", p.sectionSpans.filter((sp) => sp.lines).map((sp) => {
               const scUrl = med.scores[String(sp.sec.id)], mine = (own.scoreBrief || {})[sp.sec.id] || (own.scoreBrief || {})[String(sp.sec.id)];
               return h("tr", h("td", { style: { verticalAlign: "top", whiteSpace: "nowrap" } }, h("span.row", { style: { gap: "8px", flexWrap: "nowrap" } }, h("i.sw", { style: { background: A.secColor(sp.sec.id) } }), sp.sec.name), h("div.dim", A.dur(sp.end - sp.start))),
                 h("td", A.field.area(briefs[sp.sec.id], 2, (v) => A.setProduction({ scoreBrief: Object.assign({}, own.scoreBrief || {}, { [sp.sec.id]: v }) })), mine ? null : h("div.dim", "gợi ý tự sinh từ độ căng của phần; sửa để đặt riêng")),
-                h("td", { style: { verticalAlign: "top" } }, scUrl ? h("audio.audio-mini", { src: scUrl, controls: true }) : h("span.dim", "chưa có")));
-            })))),
+                h("td", { style: { verticalAlign: "top" } }, h("select", { title: "Tiếng nền chạy dưới cả phần này (máy trộn trên molab tự tổng hợp)", onchange: (e) => { A.setProduction({ ambience: Object.assign({}, own.ambience || {}, { [sp.sec.id]: e.target.value }) }); A.renderSoon(); } },
+                  Object.keys(A.AMBIENCE).map((k) => h("option", { value: k, selected: k === A.ambienceOf(p, sp.sec.id) }, A.AMBIENCE[k])))),
+                h("td", { style: { verticalAlign: "top" } }, scUrl ? [h("audio.audio-mini", { src: scUrl, controls: true }),
+                  h("div", { style: { marginTop: "4px" } }, A.btn("Soạn lại", { small: true, title: "Xếp hàng soạn lại riêng nhạc của phần này trên molab; các phần khác giữ nguyên", onclick: () => A.needMachine("score", "Phần " + sp.sec.id) }))] : h("span.dim", "chưa có")));
+            }))),
+          h("div.dim", { style: { marginTop: "6px" } }, "Sửa yêu cầu nhạc của một phần thì phần đó tự được soạn lại ở lần trộn tới. Nút Soạn lại dùng khi giữ nguyên yêu cầu nhưng muốn một bản khác.")),
         h("div.card.pad", h("h3", "Hiệu ứng điểm nhấn", h("small", Object.keys(fxUse).length + " loại trong kịch bản của phim này")),
           Object.keys(fxUse).length ? h("table.tbl", h("thead", h("tr", h("th", "Hiệu ứng"), h("th.num", "Số lần"), h("th", "Vị trí"))),
             h("tbody", Object.keys(fxUse).sort((a, b) => fxUse[b].length - fxUse[a].length).map((x) => h("tr", h("td", A.sfxName(p, x)), h("td.num", fxUse[x].length),
               h("td", h("div.row", { style: { gap: "8px" } }, fxUse[x].slice(0, 6).map((t) => h("button.chip", { onclick: () => A.go("timeline", { t }) }, A.tc(t))),
                 fxUse[x].length > 6 ? h("span.dim", "+" + (fxUse[x].length - 6)) : null))))))
-            : h("div.dim", "Kịch bản của phim này chưa gắn hiệu ứng nào."))));
+            : h("div.dim", "Kịch bản của phim này chưa gắn hiệu ứng nào. Gắn ở trang Kịch bản: mỗi câu có ô \"+ hiệu ứng\"."),
+          h("div.tools", h("h4", "Hiệu ứng riêng của phim này"),
+            ownFx.length ? h("table.tbl", h("thead", h("tr", h("th", "Tên"), h("th", "Lời tả tiếng (tiếng Anh)"), h("th", "Mức dB"), h("th", "Lệch giây"), h("th", "File âm thanh"))), h("tbody", ownFx.map(fxRow)))
+              : h("div.dim", "Chưa có. Thêm một hiệu ứng, chọn file âm thanh ngắn của bạn (dưới 4 MB; máy trộn dùng 15 giây đầu), rồi gắn nó vào câu ở trang Kịch bản. File đi trong file nguồn lên molab."),
+            h("div.row", { style: { marginTop: "8px" } }, fxName, A.btn("Thêm hiệu ứng", { icon: "plus", onclick: addFx })),
+            h("div.dim", { style: { marginTop: "6px" } }, "Các hiệu ứng có sẵn (sấm, mưa, lũ, trống…) do máy trộn tự tổng hợp và dùng được cho mọi phim. Bạn chịu trách nhiệm về bản quyền của file tự đưa vào.")))));
   };
 })(window.AVP);

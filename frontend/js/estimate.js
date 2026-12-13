@@ -16,11 +16,12 @@
       h3base: [360, 540, "nhãn của notebook: 6 đến 9 phút một clip"], wan5b: [120, 300, "ước tính"] },
     music: { music3: [30, 90, "ước tính cho MiniMax Music 3, chưa chạy thử"], synth: [2, 5, "tổng hợp bằng code"], upload: [0, 0, "file có sẵn"] },
     mix: [60, 150, "ước tính"], render: [180, 420, "ước tính: dựng 1080p trên 4 CPU"], checks: [20, 60, "ước tính"],
+    upscale: [60, 180, "ước tính từ số của tác giả model trên H100 (53–85 giây cho 121 khung 480p); chưa đo trên máy này"],   // per clip
     load: [40, 150, "ước tính: nạp một model lên GPU"],
   };
   // what has to be downloaded at the start of EVERY molab session: files written by a notebook are wiped at shutdown
   const GB = { kokoro: 0.4, voxcpm: 5, zimage: 33, pika768: 80, pika480: 80, pikaref480: 149, pikaref768: 149, h3base: 80, wan5b: 30,
-    director: 66, music3: 29 };
+    director: 66, music3: 29, k6sr: 17.5 };
   const MBPS = [50, 200];                           // download speed, an assumption
   const CLIP_MODEL = { pika768: ["pika_h3", "768"], pika480: ["pika_h3", "480"], pikaref480: ["pika_ref", "480"], pikaref768: ["pika_ref", "768"],
     h3base: ["h3", "768"], wan5b: ["wan5b", ""] };
@@ -76,6 +77,13 @@
       add("music", "Nhạc nền", secs, "phần", secs * r[0], secs * r[1], r[2]);
       if (st.music === "music3") need.add("music3");
       add("mix", "Trộn âm thanh", 1, "lần", R.mix[0], R.mix[1], R.mix[2]);
+    }
+    if ((full || tp.wantRender) && st.finish === "sr") {
+      // every clip of the film is upscaled once per session (the copies live on molab's disk only)
+      const n = p.clips.length, m = M["upscale||"];
+      if (m && m.median_s) add("upscale", "Tăng nét clip bằng model", n, "clip", n * m.median_s, n * m.median_s, "đo thật ở " + m.run + ": " + String(m.median_s).replace(".", ",") + " giây mỗi clip", true);
+      else add("upscale", "Tăng nét clip bằng model", n, "clip", n * R.upscale[0], n * R.upscale[1], R.upscale[2]);
+      need.add("k6sr");
     }
     if (full || tp.wantRender) {
       add("render", "Dựng 1080p, phụ đề, ảnh bìa", 1, "lần", R.render[0], R.render[1], R.render[2]);

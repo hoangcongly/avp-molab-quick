@@ -56,7 +56,7 @@ def wait(cond, what, seconds=40):
 
 
 def make_package(tmp: Path, ff: str, name: str, session: str, clip_id: str, stills: list[str], with_audio=True,
-                 code="T001") -> Path:
+                 code="T001", current=False) -> Path:
     import numpy as np
     import soundfile as sf
     from PIL import Image
@@ -80,13 +80,30 @@ def make_package(tmp: Path, ff: str, name: str, session: str, clip_id: str, stil
             sf.write(src / "stems" / f"{stem}.wav", (0.2 * np.sin(2 * np.pi * f * t)).astype("float32"), 48000)
         sf.write(src / "mix_preview.wav", (0.2 * np.sin(2 * np.pi * 300 * t)).astype("float32"), 48000)
         (src / "mix.json").write_text(json.dumps({"loudness": {"I": -14.1, "TP": -1.6, "LRA": 6.2}, "music": "test"}))
+    settings = None
+    if current:
+        # what the current notebook adds: the sound of the clips apart from the effects, lossless copies of the
+        # narration and the music, the narration with its timing, the model the clips were made with
+        t = np.arange(48000 * 3) / 48000
+        tone = (0.2 * np.sin(2 * np.pi * 660 * t)).astype("float32")
+        sf.write(src / "stems" / "scene.wav", tone, 48000)
+        (src / "lossless").mkdir()
+        (src / "score").mkdir()
+        sf.write(src / "lossless" / "narration.flac", tone, 48000)
+        sf.write(src / "lossless" / "sec1.flac", tone, 48000)
+        sf.write(src / "score" / "sec1_abcd1234.wav", tone, 48000)
+        sf.write(src / "narration_preview.wav", tone, 48000)
+        (src / "narration.json").write_text(json.dumps({"timeline": [{"line": 1, "start": 0.5, "end": 2.5, "marks": []}],
+                                                        "total_s": 3.0, "engine": "kokoro"}))
+        (src / "h3_prompts.json").write_text(json.dumps({clip_id: {"by": "director", "visual": "x", "sound": "y"}}))
+        settings = {"video": "pika480"}
     log = [{"stage": "still", "shot": s, "wall_s": 3.5 + i} for i, s in enumerate(stills)]
     log.append({"stage": "clip", "shot": clip_id, "frames": 121, "wall_s": 72.0, "peak_vram_gib": 41.5,
                 "mode": [6, 0.0, 0.0, "pika_h3", [1344, 768]]})
     (src / "run_log.jsonl").write_text("\n".join(json.dumps(x) for x in log), encoding="utf-8")
     (src / "manifest.json").write_text(json.dumps({"schema": "avp.molab.results.v1", "projectCode": code,
                                                     "session": session, "scope": "new", "source": "s001",
-                                                    "machine": "test"}), encoding="utf-8")
+                                                    "machine": "test", "settings": settings}), encoding="utf-8")
     out = tmp / name
     with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as z:
         for p in sorted(src.rglob("*")):
@@ -212,11 +229,72 @@ def main():
             print("6. takes kept:", {k: [v["run"] for v in vs] for k, vs in ix["clips"].items()}, "| runs",
                   [(r["id"], len(r["parts"])) for r in film["runs"]])
 
+            # a package of the current notebook, an effect file of the film's own, a remix with the scene sound laid
+            # again from the clips in use, and the library pack for the next molab session
+            pk5 = make_package(tmp, ff, "T001_ket_qua_sess-3_p01.zip", "sess-3", "L49", ["L49"], current=True)
+            api("/api/film/T001/ingest?name=" + pk5.name, raw=pk5.read_bytes())
+            ix = api("/api/film/T001")["index"]
+            assert ix["stems"]["run"] == "r003" and set(ix["stems"]["files"]) == {"voice", "music", "effects", "scene"}
+            assert "1" in ix["scores"] and ix["narration"] and ix["narrationAudio"][-1]["src"].endswith("narration_preview.wav")
+            gong = tmp / "gong.wav"
+            subprocess.run([ff, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=f=150:d=1", str(gong)], check=True)
+            up = api("/api/film/T001/upload-sfx?id=Ti%E1%BA%BFng%20chi%C3%AAng&name=gong.wav", raw=gong.read_bytes())
+            assert up["id"] == "tieng_chieng" and (fd / up["src"]).is_file(), up
+            code_big, _, _ = call("/api/film/T001/upload-sfx?id=big&name=big.wav", raw=b"0" * (5 << 20))
+            ix = api("/api/film/T001")["index"]
+            assert code_big == 400 and list(ix["sfx"]) == ["tieng_chieng"], (code_big, ix["sfx"])
+            src2 = api("/api/film/T001/source", {"bundle": dict(bundle), "attach": [{"kind": "sfx", "id": up["id"], "src": up["src"]}]})
+            text2 = (fd / src2["src"]).read_text(encoding="utf-8")
+            blob2 = "".join(re.findall(r'^\s+"([A-Za-z0-9+/=]+)"$', text2.split("# AVP:FILM_PACKAGE", 1)[1].split("\n    )", 1)[0], re.M))
+            with zipfile.ZipFile(io.BytesIO(base64.b64decode(blob2))) as z:
+                assert z.namelist() == ["bundle.json", "sfx/tieng_chieng.wav"] and z.read("sfx/tieng_chieng.wav") == gong.read_bytes()
+            local_l08 = next(v for v in ix["clips"]["L08"] if v["run"] == "local")
+            scene = {"totalFrames": 72, "segments": [
+                {"id": "L08", "startFrame": 0, "frames": 30, "video": local_l08["src"], "audio": None, "int": 4},
+                {"id": "L49", "startFrame": 36, "frames": 24, "video": ix["clips"]["L49"][-1]["src"], "audio": None, "int": 2}]}
+            j = job("remix", {"recipe": {"rebuildScene": True, "duck": True, "music": -3}, "stems": ix["stems"]["files"], "scene": scene})
+            got = j["result"]
+            sc = fd / "local/audio/scene/scene.wav"
+            import soundfile as _sf
+            assert got["sceneRebuilt"] == 2 and _sf.info(str(sc)).frames == 72 * 2000, (got, _sf.info(str(sc)).frames)
+            x, _ = _sf.read(str(sc))
+            assert abs(x[30 * 2000 + 100: 36 * 2000 - 100]).max() == 0 and abs(x[:30 * 2000]).max() > 0.001, "gap between the clips must be silent"
+            assert got["loudness"] and abs(got["loudness"]["I"] + 14.0) <= 1.0, got
+            # tracks of an older package (no separate scene track) cannot have their scene sound replaced
+            j2 = api("/api/film/T001/job", {"kind": "remix", "recipe": {"rebuildScene": True}, "scene": scene,
+                                            "stems": {k: v for k, v in ix["stems"]["files"].items() if k != "scene"}})
+            bad_job = wait(lambda: next((q for q in api("/api/poll")["jobs"] if q["id"] == j2["id"] and q["status"] in ("done", "error")), None), "old-style remix")
+            assert bad_job["status"] == "error" and "kiểu cũ" in bad_job["msg"], bad_job
+            items = {"stills": {k: v[-1]["src"] for k, v in ix["stills"].items()},
+                     "sheets": {}, "scores": {"1": ix["scores"]["1"][-1]["src"]},
+                     "clips": {"L08": {"src": local_l08["src"], "audio": None, "from": local_l08.get("from")},
+                               "L49": {"src": ix["clips"]["L49"][-1]["src"], "audio": None},
+                               "X": {"src": "../../studio.py"}}}
+            lib = job("library", {"items": items, "settings": {"video": "pika480"}})["result"]
+            pack = fd / lib["src"]
+            with zipfile.ZipFile(pack) as z:
+                names, mfl = set(z.namelist()), json.loads(z.read("manifest.json"))
+            assert mfl["projectCode"] == "T001" and set(mfl["clips"]) == {"L08", "L49"} and set(mfl["stills"]) == set(items["stills"])
+            assert mfl["clips"]["L08"]["edited"] and mfl["clips"]["L08"]["audio"] == mfl["clips"]["L08"]["video"], mfl["clips"]
+            assert mfl["clips"]["L49"]["model"] == "pika_h3" and not mfl["clips"]["L49"]["edited"] and "L49" in mfl["h3Prompts"]
+            assert mfl["narration"] == "narration.json" and mfl["lossless"]["narration"] == "lossless/narration.flac"
+            assert mfl["lossless"]["scores"]["1"] == "lossless/sec1.flac" and mfl["scores"]["1"] in names
+            assert all(v in names for v in list(mfl["stills"].values()) + [c["video"] for c in mfl["clips"].values()])
+            assert lib["synced"] and (sync / "T001" / "library" / pack.name).stat().st_size == pack.stat().st_size, lib
+            time.sleep(1.1)
+            lib2 = job("library", {"items": items, "settings": {}})["result"]
+            assert [q.name for q in (sync / "T001" / "library").glob("*.zip")] == [lib2["name"]] and not pack.exists()
+            assert api("/api/film/T001")["index"]["library"]["name"] == lib2["name"]
+            api("/api/film/T001/drop-local", {"kind": "sfx", "id": "tieng_chieng"})
+            assert not api("/api/film/T001")["index"]["sfx"]
+            print(f"6b. own effect in the source; remix with the scene sound of 2 clips ({got['loudness']['I']:.1f} LUFS, measured);",
+                  f"library pack {lib2['name']} ({lib2['size'] // 1024} KB) in exports and in the sync folder, older pack replaced")
+
             # undo of an edit, removal of a film from the list (its folder stays), and the guard on the Host header
             api("/api/film/T001/drop-local", {"kind": "clip", "id": "L08"})
             api("/api/film/T001/drop-local", {"kind": "mix", "id": "mix"})
             ix = api("/api/film/T001")["index"]
-            assert [v["run"] for v in ix["clips"]["L08"]] == ["r001", "r001"] and ix["mix"][-1]["run"] == "r001"
+            assert [v["run"] for v in ix["clips"]["L08"]] == ["r001", "r001"] and ix["mix"][-1]["run"] == "r003"
             api("/api/film/T001/save", {"title": "Phim thử", "state": None})
             assert any(p.name.startswith("film_truoc-khi-go_") for p in (fd / "history").iterdir()) and (fd / "runs").is_dir()
             # a package that arrives before its film has a name makes a folder named by the code; the first save renames it

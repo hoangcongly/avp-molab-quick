@@ -211,7 +211,9 @@
       if (tp.sheetIds.length) what.push("Bảng nhân vật: " + tp.sheetIds.join(", "));
       if (tp.directorIds.length) what.push("Viết lại kịch bản clip: " + tp.directorIds.join(", "));
       if (tp.wantAllClips) what.push("Tất cả clip"); else if (tp.clipIds.length) what.push("Clip: " + tp.clipIds.join(", "));
+      if (tp.scoreIds.length) what.push("Soạn lại nhạc phần " + tp.scoreIds.join(", ") + ", rồi trộn lại");
       if (tp.wantMix) what.push("Nhạc và trộn âm thanh");
+      if (tp.wantUpscale) what.push("Tăng nét mọi clip bằng model (thử nghiệm, chậm)");
       if (tp.wantRender) what.push("Dựng 1080p, phụ đề, ảnh bìa, kiểm tra");
     }
     const withStills = h("input", { type: "checkbox", checked: true });
@@ -240,7 +242,8 @@
   };
 
   // ------------------------------------------------------------------ run centre
-  const STAGE = { narration: "Giọng kể", sheet: "Bảng nhân vật", still: "Tranh", director: "Kịch bản clip", clip: "Clip", music: "Nhạc", mix: "Trộn âm thanh",
+  const STAGE = { narration: "Giọng kể", sheet: "Bảng nhân vật", still: "Tranh", director: "Kịch bản clip", clip: "Clip", music: "Nhạc", score: "Soạn lại nhạc", mix: "Trộn âm thanh",
+    upscale: "Tăng nét clip",
     render: "Dựng phim", checks: "Kiểm tra", package: "Đóng gói", queue: "Hàng đợi" };
   const stageName = (k) => STAGE[k] || k;
   function localJobs(p) {
@@ -334,7 +337,29 @@
           : sources.length ? h("table.tbl", h("thead", h("tr", h("th", "File"), h("th", "Lúc"), h("th.num", "Cỡ"), h("th", ""))),
             h("tbody", sources.slice(0, 8).map((s) => h("tr", h("td", s.src.split("/").pop()), h("td", A.when(s.at)), h("td.num", A.size(s.size)),
               h("td", { style: { textAlign: "right" } }, h("a.src", { href: A.mediaUrl(s.src) + "?dl=1", download: s.src.split("/").pop() }, "tải lại"))))))
-            : h("div.dim", "Chưa xuất file nào.")));
+            : h("div.dim", "Chưa xuất file nào.")),
+      libraryCard(p));
+  }
+
+  // the library pack: what a new molab session needs to pick up where the last one stopped
+  function libraryCard(p) {
+    const ST = store(), med = A.media(p.id);
+    if (!ST.on) return h("div.card.pad", h("h3", "Gói thư viện cho phiên molab sau"), needServer("Ghi gói thư viện"));
+    const it = A.libraryItems(p.id), lib = med.library, job = A.jobFor("library");
+    const n = { stills: Object.keys(it.stills).length, sheets: Object.keys(it.sheets).length, clips: Object.keys(it.clips).length, scores: Object.keys(it.scores).length };
+    const local = Object.values(it.clips).filter((c) => /^local\//.test(c.src)).length;
+    const cnt = (c) => [c.stills ? c.stills + " tranh" : "", c.sheets ? c.sheets + " bảng nhân vật" : "", c.clips ? c.clips + " clip" : "", c.scores ? c.scores + " đoạn nhạc" : "", c.narration ? "giọng kể" : ""].filter(Boolean).join(" · ");
+    const empty = !(n.stills + n.sheets + n.clips + n.scores);
+    return h("div.card.pad", h("h3", "Gói thư viện cho phiên molab sau", h("small", "để phiên mới không làm lại những gì đã có"),
+        h("span", { style: { marginLeft: "auto" } }, A.btn("Mở thư mục exports", { small: true, onclick: () => A.reveal("exports") }))),
+      h("p.note", "molab xóa sạch đĩa khi một phiên tắt. Gói này gom bản đang dùng của mọi tranh, clip kèm tiếng (cả clip đã chỉnh trên máy này), nhạc và giọng kể. Ở phiên mới, bấm nút ở ô 0e của notebook để lấy lại: sau đó chỉ những việc trong hàng đợi phải chạy, còn trộn âm thanh và dựng 1080p vẫn làm cho cả phim."),
+      h("div", empty ? h("span.dim", "Phim này chưa có kết quả nào để đóng gói.") : ["Sẽ đóng gói: ", h("b", cnt(n) || "–"), local ? h("span.dim", " (" + local + " clip là bản đã chỉnh trên máy này)") : null]),
+      lib ? h("div", { style: { marginTop: "6px" } }, "Gói gần nhất: ", h("span.path", lib.name), " · " + A.size(lib.size) + " · " + A.when(lib.at) + " · " + cnt(lib.counts || {}),
+        h("div.dim", { style: { marginTop: "3px" } }, lib.synced ? "Đã chép sang thư mục đồng bộ: " + lib.synced + ". Notebook tự tìm thấy nó khi bạn bấm nút ở ô 0e."
+          : "Chưa chép sang nơi đồng bộ (" + (lib.notSynced || "không rõ lý do") + "). Hoặc đặt thư mục đồng bộ ở thẻ Đồng bộ rồi ghi lại, hoặc tự kéo file này vào thư mục avp_full/library_in của notebook qua bảng Files trên molab."))
+        : h("div.dim", { style: { marginTop: "6px" } }, "Chưa ghi gói nào. Không có gói này notebook vẫn lấy lại được từ các gói kết quả cũ ở nơi đồng bộ, nhưng không biết bạn đã chọn bản nào và không có các clip đã chỉnh trên máy."),
+      h("div.row", { style: { marginTop: "10px" } }, A.btn(job ? "Đang ghi…" : "Ghi gói thư viện", { disabled: !!job || empty, onclick: () => A.makeLibrary() }), A.where("local"),
+        h("span.dim", "Mỗi lần ghi thay gói cũ. Ghi lại sau khi nhận kết quả mới hoặc đổi lựa chọn bản dùng.")));
   }
 
   function modelsTab(p) {
@@ -383,8 +408,8 @@
           "runs/rNNN_ngày/    kết quả từng phiên molab; pNN là từng gói trong phiên",
           "local/stills       tranh đã chỉnh hoặc thay trên máy này",
           "local/clips        clip đã chỉnh trên máy này",
-          "local/audio        bản trộn lại và file nhạc của bạn",
-          "exports/           bản xem thử dựng trên máy này",
+          "local/audio        bản trộn lại, file nhạc của bạn, sfx/ là hiệu ứng riêng của phim",
+          "exports/           bản xem thử dựng trên máy này và gói thư viện cho phiên molab sau",
           "history/           bản chụp film.json mỗi ngày"].join("\n")), drop));
   }
 

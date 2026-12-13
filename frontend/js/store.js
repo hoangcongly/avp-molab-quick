@@ -81,14 +81,16 @@
     Object.keys(ix.clips).forEach((id) => {
       const v = chosen("clips", id, ix.clips[id], picks);
       m.clips[id] = { video: mediaUrl(c, v.src), audio: v.audio ? mediaUrl(c, v.audio) : null, mode: v.run === "local" ? "đã chỉnh trên máy" : v.run,
-        prompt: v.prompt || ix.h3Prompts[id] || null, run: v.run, src: v.src, takes: ix.clips[id].length };
+        prompt: v.prompt || ix.h3Prompts[id] || null, run: v.run, src: v.src, audioSrc: v.audio || null, takes: ix.clips[id].length };
     });
     const mix = last(ix.mix), narrA = last(ix.narrationAudio), fin = last(ix.final);
     m.mixAudio = mix ? mediaUrl(c, mix.src) : null;
     m.mixSrc = mix ? mix.src : null; m.narrSrc = narrA ? narrA.src : null; m.mixRecipe = mix && mix.recipe ? mix.recipe : null;
     m.finalAt = fin ? fin.at : 0; m.finalRun = fin ? fin.run : "";
-    m.mixInfo = mix && mix.info && mix.info.loudness ? mix.info : (ix.mix.slice().reverse().find((x) => x.info && x.info.loudness) || {}).info || null;
+    m.mixInfo = (ix.mix.slice().reverse().find((x) => x.run !== "local" && x.info && x.info.loudness) || {}).info || null;
     m.mixLocal = !!(mix && mix.run === "local");
+    m.mixLocalInfo = m.mixLocal ? mix.info || null : null;
+    m.sfxFiles = ix.sfx || {}; m.library = ix.library || null;
     m.narrationAudio = narrA ? mediaUrl(c, narrA.src) : null;
     m.narration = f.narration || null;
     m.finalVideo = fin ? mediaUrl(c, fin.src) : null;
@@ -217,15 +219,38 @@
     }
     // molab forgets its counters between sessions: say which take comes next, or "again" would give the same result
     const fromMolab = (kind, id) => A.versions(kind, id).filter((v) => v.run !== "local").length;
-    const redo = { clips: {}, stills: {} };
+    const redo = { clips: {}, stills: {}, scores: {} };
     bundle.testPlan.clipIds.forEach((id) => { const n = fromMolab("clips", id); if (n) redo.clips[id] = n; });
     redraw.forEach((id) => { const n = fromMolab("stills", id); if (n) redo.stills[id] = n; });
+    bundle.testPlan.scoreIds.forEach((sec) => { const n = fromMolab("scores", String(sec)); if (n) redo.scores[sec] = n; });
+    // "read it again" is asked for by name; the narration step of a whole-film run only fills in what is missing
+    const haveNarr = (((ST.films[p.id] || {}).index || {}).narration || []).length;
+    if (haveNarr && A.jobsOf(p.id).some((j) => j.kind === "narration" && /đọc lại/i.test(j.target))) redo.narration = haveNarr;
     bundle.testPlan.redo = redo;
+    // the film's own effect files travel inside the source too
+    const fxFiles = A.media(p.id).sfxFiles || {};
+    ((p.production || {}).sfx || []).forEach((e) => { if (fxFiles[e.id]) attach.push({ kind: "sfx", id: e.id, src: fxFiles[e.id].src }); });
     const res = await post("/api/film/" + p.code + "/source", { bundle, attach });
     const a = A.h("a", { href: mediaUrl(p.code, res.src) + "?dl=1", download: res.name });
     document.body.appendChild(a); a.click(); setTimeout(() => a.remove(), 500);
     await A.reloadFilm();
     return res;
+  };
+
+  // ---- the library pack: the versions in use of everything this film has, for the next molab session
+  A.libraryItems = function (pid) {
+    pid = pid || S.projectId;
+    const f = ST.films[pid], items = { stills: {}, sheets: {}, clips: {}, scores: {} };
+    if (!ST.on || !f) return items;
+    ["stills", "sheets", "scores"].forEach((kind) => Object.keys(f.index[kind] || {}).forEach((id) => { const v = A.versionInUse(kind, id, pid); if (v) items[kind][id] = v.src; }));
+    Object.keys(f.index.clips || {}).forEach((id) => { const v = A.versionInUse("clips", id, pid); if (v) items.clips[id] = { src: v.src, audio: v.audio || null, from: v.from || null }; });
+    return items;
+  };
+  A.makeLibrary = async function () {
+    const p = A.project();
+    try { await A.localJob("library", { items: A.libraryItems(p.id), settings: Object.assign({}, p.settings) }); A.toast("Đang ghi gói thư viện của " + p.code + " trên máy này."); }
+    catch (e) { A.toast(e.message); }
+    A.render();
   };
 
   // take a film off the list. Its folder and every result in it stay on disk.
@@ -292,7 +317,7 @@
       if (!ST.lost) { ST.lost = true; A.renderStatus && A.renderStatus(); }
     }
   }
-  A.LOCAL_KINDS = { clip: "chỉnh clip", still: "chỉnh tranh", remix: "trộn lại âm thanh", assemble: "dựng bản xem thử" };
+  A.LOCAL_KINDS = { clip: "chỉnh clip", still: "chỉnh tranh", remix: "trộn lại âm thanh", assemble: "dựng bản xem thử", library: "ghi gói thư viện" };
 
   A.boot = async function () {
     if (!HTTP) { ST.booted = true; return; }

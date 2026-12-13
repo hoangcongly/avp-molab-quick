@@ -186,7 +186,9 @@
             onchange: (e) => { A.editLine(i, { pause: Math.max(0, +e.target.value || 0) }); A.renderSoon(); } }),
           h("span.dots.pick", { title: "Độ căng " + ln.int + "/5" }, [1, 2, 3, 4, 5].map((v) =>
             h("i" + (v <= ln.int ? ".on" : ""), { onclick: () => { A.editLine(i, { int: v }); A.render(); } }))),
-          ln.sfx.length ? h("span", ln.sfx.map((x) => A.sfxName(p, x)).join(", ")) : null,
+          ln.sfx.map((x) => h("button.chip", { title: "Bấm để gỡ hiệu ứng này khỏi câu", onclick: () => { A.editLine(i, { sfx: ln.sfx.filter((y) => y !== x) }); A.render(); } }, A.sfxName(p, x) + " ×")),
+          h("select", { title: "Gắn một hiệu ứng âm thanh vào cuối câu này", onchange: (e) => { if (e.target.value) { A.editLine(i, { sfx: ln.sfx.concat([e.target.value]) }); A.render(); } } },
+            h("option", { value: "" }, "+ hiệu ứng"), A.sfxList(p).filter((x) => !ln.sfx.includes(x[0])).map((x) => h("option", { value: x[0] }, x[1]))),
           h("span", A.dur(seg.end - seg.start)),
           A.btn((ln.shots.length || "không") + " cảnh", { small: true, kind: "ghost", onclick: () => { S.openLines[i] = !S.openLines[i]; A.render(); } }));
         const shots = S.openLines[i] ? h("div.line-shots", ln.shots.length ? p.shots.filter((s) => s.line === i).map((s) =>

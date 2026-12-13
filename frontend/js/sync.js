@@ -274,6 +274,7 @@
     const sheetSet = new Set();
     const clipSet = new Set();
     const dirSet = new Set();
+    const scoreSet = new Set();
     let wantAllStills = false, wantAllClips = false, wantNarration = false, wantMix = false, wantRender = false;
 
     const addStillForUnit = (id) => {
@@ -290,6 +291,7 @@
       const t = parseTargets(j.target, p);
       if (j.kind === "narration") wantNarration = true;
       else if (j.kind === "mix") wantMix = true;
+      else if (j.kind === "score") (String(j.target).match(/\d+/g) || []).forEach((x) => scoreSet.add(+x));
       else if (j.kind === "render" || j.kind === "checks") wantRender = true;
       else if (j.kind === "still") {
         if (t.all) wantAllStills = true;
@@ -357,8 +359,10 @@
         wantAllClips,
         clipIds: [...clipSet],
         directorIds: [...dirSet],
+        scoreIds: [...scoreSet].sort((a, b) => a - b),
         wantMix,
         wantRender,
+        wantUpscale: wantRender && p.settings.finish === "sr",
       },
     };
   };
