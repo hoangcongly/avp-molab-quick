@@ -30,11 +30,15 @@
 #     Qwen3-VL-32B conditioner first acts as a director and writes timed action, camera and sound for every clip;
 #     either one clip per shot, or multi-shot sequences of up to 14 s; a 480p draft mode for quick tests
 #     (4 and the Wan modes: the older Wan2.2-TI2V-5B path, kept for comparison)
-#   6 music + ambience + effects + H3 scene sound, mixed under the voice to -14 LUFS
+#     optional reference mode (ref2va): the start frame and character sheets (step 3b) go in as reference images
+#     so that a character keeps one face and costume across the shots of a sequence
+#   6 music (6a: MiniMax Music 3 composes an instrumental cue per section; or synthesised; or your files)
+#     + ambience + effects + H3 scene sound, mixed under the voice to -14 LUFS
 #   7 final 1080p MP4 + English SRT + thumbnail + YouTube upload notes + automatic checks   8 downloads
 #
 # STATUS 2026-12-13: the Wan path ran on molab (narration, stills, test clips). The H3 path, the director, the
-# sequence mode, the 480p draft and the VoxCPM2 narrator have NEVER run on a GPU: they were written against the
+# sequence mode, the 480p draft, the reference mode, the Music 3 score and the VoxCPM2 narrator have NEVER run on
+# a GPU: they were written against the
 # source of diffusers 0.43 (modular pipelines minimax_h3 / pika_h3_flex) and the model cards, and checked on the
 # laptop for syntax and marimo structure only. Speed, memory and how well H3 keeps the painted style are unmeasured;
 # step 5a measures them.
@@ -119,16 +123,27 @@ def _():
         # Pika H3 Flex = H3 + a 6-step LoRA (no CFG); MiniMax-H3 = the 50-step base.
         "pika_h3": ("Pika-Labs/Pika-H3-Flex", "ca45d99f9b1d1859ffb9dc1cd6bfaaa994257f56"),
         "h3": ("MiniMaxAI/MiniMax-H3", "12253298adb81e36757eabebb81d2ba1c0cc70cc"),
+        # the same Pika repo, used through its reference workflow (ref2va): transformer_ref + its own adapter
+        "pika_ref": ("Pika-Labs/Pika-H3-Flex", "ca45d99f9b1d1859ffb9dc1cd6bfaaa994257f56"),
+        # music: MiniMax Music 3 (MiniMax-Music3 Community License: commercial use allowed with conditions, the
+        # name must be shown; about 29 GB of components, about 23 GB of VRAM, 44.1 kHz stereo, up to 360 s)
+        "music3": ("MiniMaxAI/MiniMax-Music3", "1b525ccb685ae809f33027c51c351eeb5833cf72"),
     }
     # models whose licence does not allow a normal monetised worldwide upload (checked again before publishing)
     NONCOMMERCIAL = {
         "wan5b_turbo": "CC BY-NC-SA 4.0 (phi thương mại)",
         "pika_h3": "MiniMax H3 Community Licence (không áp dụng ở Mỹ, EU, Anh, Hàn; cấm hiển thị ngoài vùng đó)",
         "h3": "MiniMax H3 Community Licence (không áp dụng ở Mỹ, EU, Anh, Hàn; cấm hiển thị ngoài vùng đó)",
+        "pika_ref": "MiniMax H3 Community Licence (không áp dụng ở Mỹ, EU, Anh, Hàn; cấm hiển thị ngoài vùng đó)",
     }
-    H3_MODELS = ("pika_h3", "h3")
+    H3_MODELS = ("pika_h3", "pika_ref", "h3")
+    # Longest multi-shot sequence per canvas tier (seconds). The 62 GB transformer and the 10 GB video VAE stay on
+    # the GPU together, which leaves roughly 18 GB for the clip itself; Pika's hardware notes say a 15 s clip at
+    # 768p did not fit an 80 GB card without offloading to 94 GB of RAM (this machine has 32). 8.5 s at 768p is an
+    # estimate from those figures, not a measurement: step 5a shows the real peak VRAM, raise or lower it then.
+    SEQ_MAX_S = {480: 14.2, 768: 8.5}
     MODEL_LABEL = {"wan5b": "Wan2.2", "wan5b_turbo": "Wan2.2 Turbo", "pika_h3": "Pika H3 Flex (MiniMax-H3)",
-                   "h3": "MiniMax-H3"}
+                   "pika_ref": "Pika H3 Flex with reference images (MiniMax-H3)", "h3": "MiniMax-H3"}
 
     # pictures
     STILL_W, STILL_H, STILL_STEPS = 1536, 864, 9
@@ -151,6 +166,14 @@ def _():
             (6, 0.0, 0.0, "pika_h3", (1344, 768)),
         "H3 PIKA NHÁP 480p: xem nhanh chuyển động và kịch bản trước khi làm bản 768p":
             (6, 0.0, 0.0, "pika_h3", (832, 480)),
+        # Reference workflow (ref2va): the start frame and the character sheets of step 3b go in as reference
+        # images, so a character keeps one face and costume across the shots of a sequence. There is no hard first
+        # frame in this workflow: the clip opens "on the composition of Image 1" by prompt only. A reference costs
+        # about 3.6k tokens at 480p and 14k at 768p (a 5 s 768p clip is 37k), hence one sheet only at 768p.
+        "H3 PIKA THAM CHIẾU 480p: giữ nhân vật bằng bảng nhân vật, tới 2 nhân vật (thử nghiệm, tải thêm 69 GB)":
+            (6, 0.0, 0.0, "pika_ref", (832, 480)),
+        "H3 PIKA THAM CHIẾU 768p: giữ 1 nhân vật (thử nghiệm, sát giới hạn VRAM)":
+            (6, 0.0, 0.0, "pika_ref", (1344, 768)),
         "H3 GỐC 50 bước, 768p: khoảng 6-9 phút/clip (cho cảnh quan trọng)": (50, 0.0, 0.0, "h3", (1344, 768)),
         "Wan TURBO 4 bước (cũ, để so sánh; giấy phép phi thương mại)": (4, 0.0, 0.0, "wan5b_turbo", (1280, 704)),
         "Wan cân bằng: 40 bước + cache + CFG 60% (cũ)": (40, 0.06, 0.6, "wan5b", (1280, 704)),
@@ -176,8 +199,8 @@ def _():
     VIDEO_TITLE = "Sơn Tinh and Thủy Tinh: The God Who Lost a Bride (Vietnamese Legend)"
     # {video} and {voice} are filled in at render time with the models that were really used
     AI_DISCLOSURE = ("The illustrations (Z-Image-Turbo), their animation and scene sound ({video}) and the narration "
-                     "voice ({voice}) were generated with AI tools. Music was synthesised in code or supplied by the "
-                     "channel. The script is an AI-assisted retelling of a Vietnamese legend.")
+                     "voice ({voice}) were generated with AI tools. {music} The script is an AI-assisted retelling of "
+                     "a Vietnamese legend.")
     SOURCES = ["Lĩnh Nam chích quái (medieval collection of Vietnamese tales)",
                "Đại Việt sử ký toàn thư (Vietnamese chronicle; dike-building entries for 1108 and 1248)"]
 
@@ -197,7 +220,7 @@ def _():
                 "live-action footage, 3D render, CGI, glossy, oversaturated, overexposed, blurry, low quality, "
                 "jpeg artifacts")
     return (AI_DISCLOSURE, AUDIO, CACHE, CLIPS, CLIP_FPS, CLIP_H, CLIP_MAX, CLIP_W, CRF, FPS, FRAME_BUCKETS,
-            GAIN_DB, GUIDANCE, H3_MODELS, HF_CACHE, LEAD_IN_S, LEXICON, MODELS, MODEL_LABEL, MUSIC_UPLOAD, NEGATIVE,
+            GAIN_DB, GUIDANCE, H3_MODELS, HF_CACHE, LEAD_IN_S, LEXICON, MODELS, MODEL_LABEL, MUSIC_UPLOAD, NEGATIVE, SEQ_MAX_S,
             NONCOMMERCIAL, OUT,
             PUNCH_PRE_S, SOURCES, SPEED, SPEED_MODES, STILLS, STILL_H, STILL_STEPS, STILL_W, STYLE, SUBTITLE, TAIL_S, TITLE, UPLOAD, VID_H,
             VID_W, VIDEO_STYLE, VIDEO_TITLE, VOICE, VOICE_LANG, WORK, XFADE_S, os)
@@ -591,7 +614,11 @@ def _():
     SECTION_NAMES = {1: "Cold open", 2: "The test", 3: "The race", 4: "The war", 5: "The older story",
                      6: "What it means", 7: "Back to the dike"}
     TITLE_AFTER_LINE = 13           # the title card sits on the long pause after line 13
-    return LINES, SECTION_NAMES, TITLE_AFTER_LINE
+    # recurring characters with a face: id -> (name used in prompts, the fixed description used in every picture).
+    # Each gets a character sheet (step 3b) that the reference video mode uses as identity evidence.
+    CHARACTERS = {"sontinh": ("Son Tinh, the mountain spirit", ST), "thuytinh": ("Thuy Tinh, the water spirit", TT),
+                  "king": ("the Hung king", KING)}
+    return CHARACTERS, LINES, SECTION_NAMES, TITLE_AFTER_LINE
 
 
 @app.cell
@@ -730,10 +757,11 @@ def _(SPEED_MODES, mo):
     vox_install_btn = mo.ui.run_button(label="(Tùy chọn) Cài VoxCPM2", kind="neutral")
     scene_pick = mo.ui.dropdown(
         options={"Từng cảnh một clip: mỗi cảnh bắt đầu từ tranh đã duyệt": "shot",
-                 "Phân đoạn liền mạch: gộp 2-4 cảnh thành một clip dài tới 14 giây, H3 tự cắt cảnh (thử nghiệm)":
-                     "scene"},
+                 "Phân đoạn liền mạch: gộp 2-5 cảnh thành một clip (tới 14 giây ở 480p, 8,5 giây ở 768p), H3 tự "
+                 "cắt cảnh (thử nghiệm)": "scene"},
         value="Từng cảnh một clip: mỗi cảnh bắt đầu từ tranh đã duyệt", label="Cách dựng (chỉ cho H3)")
     still_btn = mo.ui.run_button(label="3. Vẽ tất cả tranh còn thiếu", kind="success")
+    sheet_btn = mo.ui.run_button(label="3b. Vẽ bảng nhân vật (cho chế độ THAM CHIẾU)", kind="neutral")
     redraw_in = mo.ui.text(placeholder="ví dụ: L27, L29", label="Vẽ lại các tranh (mã cảnh, cách nhau dấu phẩy)",
                            full_width=True)
     redraw_btn = mo.ui.run_button(label="Vẽ lại các tranh này", kind="neutral")
@@ -753,10 +781,18 @@ def _(SPEED_MODES, mo):
                  "Chỉ tiếng tổng hợp (cũ)": "synth"},
         value="Tiếng H3 khớp hình + tiếng tổng hợp nhẹ (khuyên dùng)", label="Tiếng nền và hiệu ứng")
     sound_btn = mo.ui.run_button(label="6. Làm âm thanh và trộn", kind="success")
+    music_pick = mo.ui.dropdown(
+        options={"Nhạc MiniMax Music 3 soạn riêng cho từng phần (thử nghiệm; bấm 6a trước)": "model",
+                 "Nhạc tự tổng hợp bằng code (đơn giản)": "synth"},
+        value="Nhạc MiniMax Music 3 soạn riêng cho từng phần (thử nghiệm; bấm 6a trước)", label="Nhạc nền")
+    score_btn = mo.ui.run_button(label="6a. Soạn nhạc từng phần (MiniMax Music 3, lần đầu tải 29 GB)",
+                                 kind="neutral")
+    score_redo_in = mo.ui.text(placeholder="ví dụ: 4, 6", label="Soạn lại các phần (số phần; để trống = chỉ soạn "
+                                                                "phần còn thiếu)", full_width=True)
     render_btn = mo.ui.run_button(label="7. Dựng video cuối + kiểm tra", kind="success")
     return (amb_pick, budget_in, clips_btn, director_cb, dl_btn, free_zimage_btn, install_btn, narr_btn, redo_btn,
-            redo_in, redraw_btn, redraw_in, render_btn, scene_pick, sound_btn, steps_pick, still_btn, test_btn,
-            voice_pick, vox_install_btn)
+            music_pick, redo_in, redraw_btn, redraw_in, render_btn, scene_pick, score_btn, score_redo_in, sheet_btn,
+            sound_btn, steps_pick, still_btn, test_btn, voice_pick, vox_install_btn)
 
 
 @app.cell
@@ -891,6 +927,11 @@ def _(FFMPEG, HF_CACHE, MODELS, json, subprocess, torch):
                     "transformer/*", "scheduler/*", "audio_scheduler/*", "fl2va/*"],
         "h3": ["*.json", "text_encoder/*", "tokenizer/*", "processor/*", "vae/*", "audio_vae/*",
                "transformer/*", "scheduler/*", "audio_scheduler/*"],
+        "pika_ref": ["*.json", "text_encoder/*", "tokenizer/*", "processor/*", "vae/*", "audio_vae/*",
+                     "transformer_ref/*", "scheduler/*", "audio_scheduler/*", "ref2va/*"],
+        # only the diffusers components (the repo also carries 38 GB of original-format weights)
+        "music3": ["*.json", "tokenizer/*", "language_model/*", "rvq_depth_decoder/*", "condition_encoder/*",
+                   "transformer/*", "scheduler/*", "vocoder/*"],
     }
 
     def snap(key):
@@ -1304,18 +1345,19 @@ def _(CLIP_FPS, SECTION_NAMES, error_report, mo, narration, plan_shots):
 
 
 @app.cell
-def _(H3_MODELS, SPEED_MODES, plan_scenes, scene_pick, shots, steps_pick):
+def _(H3_MODELS, SEQ_MAX_S, SPEED_MODES, plan_scenes, scene_pick, shots, steps_pick):
     # ---------------------------------------------------------------- units: what one video-model call makes
     # One unit = one clip. Normally a unit is a shot. In H3's sequence mode consecutive shots are merged into
     # multi-shot clips (see plan_scenes); the Wan modes always work shot by shot.
-    units = (plan_scenes(shots) if scene_pick.value == "scene" and SPEED_MODES[steps_pick.value][3] in H3_MODELS
-             else shots)
+    _mode = SPEED_MODES[steps_pick.value]
+    units = (plan_scenes(shots, max_s=SEQ_MAX_S[480 if _mode[4][1] <= 480 else 768])
+             if scene_pick.value == "scene" and _mode[3] in H3_MODELS else shots)
     return (units,)
 
 
 @app.cell
-def _(Image, ImageOps, MODELS, STILLS, STILL_H, STILL_STEPS, STILL_W, STORE, STYLE, UPLOAD, WORK, free_gpu,
-      key_of, log_event, read_json, snap, time, torch):
+def _(CHARACTERS, Image, ImageOps, MODELS, STILLS, STILL_H, STILL_STEPS, STILL_W, STORE, STYLE, UPLOAD, WORK,
+      free_gpu, key_of, log_event, read_json, snap, time, torch):
     # ---------------------------------------------------------------- start frame functions (Z-Image-Turbo)
     import io
 
@@ -1334,18 +1376,54 @@ def _(Image, ImageOps, MODELS, STILLS, STILL_H, STILL_STEPS, STILL_W, STORE, STY
                    MODELS["zimage"][1])
         return STILLS / f"{still_id}_{k}.png"
 
+    def _zimage():
+        free_gpu("video", "video_tr", "embeds", "tts", "vox", "h3_gen", "h3_gen_model")
+        if "zimage" not in STORE:
+            from diffusers import ZImagePipeline
+            STORE["zimage"] = ZImagePipeline.from_pretrained(snap("zimage"), torch_dtype=torch.bfloat16).to("cuda")
+            STORE["zimage"].set_progress_bar_config(disable=True)
+        return STORE["zimage"]
+
+    # ---- character sheets: one clean full-body picture per recurring character, square (a square reference costs
+    # the video model the fewest tokens). The reference video mode reads face, hair, headdress and costume from it.
+    SHEET_PX = 1024
+
+    def sheet_prompt(cid):
+        return (f"Character reference picture of one single figure: {CHARACTERS[cid][1]}. Full body from head to "
+                "feet, standing upright in a relaxed neutral pose, seen from the front, centred, alone, on a plain "
+                f"pale paper background with nothing else in the picture. {STYLE}")
+
+    def _sheet_seed(cid):
+        return still_seed("sheet_" + cid, 9100 + sorted(CHARACTERS).index(cid))
+
+    def sheet_path(cid):
+        up = UPLOAD / f"sheet_{cid}.png"
+        if up.exists():
+            return up
+        k = key_of(sheet_prompt(cid), _sheet_seed(cid), SHEET_PX, STILL_STEPS, MODELS["zimage"][1])
+        return STILLS / f"sheet_{cid}_{k}.png"
+
+    def draw_sheets(only=None):
+        todo = [c for c in CHARACTERS if (only is None or c in only) and not sheet_path(c).exists()]
+        if not todo:
+            return 0
+        pipe = _zimage()
+        with torch.inference_mode():
+            ims = pipe(prompt=[sheet_prompt(c) for c in todo], height=SHEET_PX, width=SHEET_PX,
+                       num_inference_steps=STILL_STEPS, guidance_scale=0.0,
+                       generator=[torch.Generator("cpu").manual_seed(_sheet_seed(c)) for c in todo]).images
+        for c, im in zip(todo, ims):
+            im.save(sheet_path(c))
+            log_event(stage="sheet", shot=c)
+        return len(todo)
+
     def draw_stills(shots, only=None, progress=None):
         by_id = {s["id"]: s for s in shots}
         todo = [s for s in shots if not s["picture"].startswith("@") and (only is None or s["id"] in only)
                 and not still_path(by_id, s["id"]).exists()]
         if not todo:
             return 0
-        free_gpu("video", "video_tr", "embeds", "tts", "h3_gen", "h3_gen_model")
-        if "zimage" not in STORE:
-            from diffusers import ZImagePipeline
-            STORE["zimage"] = ZImagePipeline.from_pretrained(snap("zimage"), torch_dtype=torch.bfloat16).to("cuda")
-            STORE["zimage"].set_progress_bar_config(disable=True)
-        pipe = STORE["zimage"]
+        pipe = _zimage()
         # 4 pictures per call keep the GPU busy (one 1536x864 picture alone leaves most of it idle); each picture
         # keeps its own seed, so file names and results stay the same as before.
         batch = 4
@@ -1371,29 +1449,32 @@ def _(Image, ImageOps, MODELS, STILLS, STILL_H, STILL_STEPS, STILL_W, STORE, STY
         im.save(buf, "JPEG", quality=85)
         return buf.getvalue()
 
-    return draw_stills, redraw_counts, still_path, thumb
+    return draw_sheets, draw_stills, redraw_counts, sheet_path, still_path, thumb
 
 
 @app.cell
-def _(WORK, draw_stills, error_report, free_gpu, free_zimage_btn, json, mo, redraw_btn, redraw_counts, redraw_in,
-      shots, shutil, still_btn, still_path, thumb, time, HF_CACHE, MODELS):
+def _(CHARACTERS, WORK, draw_sheets, draw_stills, error_report, free_gpu, free_zimage_btn, json, mo, redraw_btn,
+      redraw_counts, redraw_in, sheet_btn, sheet_path, shots, shutil, still_btn, still_path, thumb, time, HF_CACHE,
+      MODELS):
     # ---------------------------------------------------------------- 3. start frames
     _by = {s["id"]: s for s in shots}
     _own = [s for s in shots if not s["picture"].startswith("@")]
     _msg = ""
     if redraw_btn.value and redraw_in.value.strip():
-        _ids = [x.strip().upper() for x in redraw_in.value.replace(";", ",").split(",") if x.strip()]
+        _raw = [x.strip() for x in redraw_in.value.replace(";", ",").split(",") if x.strip()]
+        _sheets = [x.lower() for x in _raw if x.lower() in CHARACTERS]        # a character id redraws its sheet
+        _ids = [x.upper() for x in _raw if x.lower() not in CHARACTERS]
         _ids = [i if i.startswith("L") else "L" + i for i in _ids]
         _bad = [i for i in _ids if i not in _by or _by[i]["picture"].startswith("@")]
         _ok = [i for i in _ids if i not in _bad]
         _c = redraw_counts()
-        for _i in _ok:
+        for _i in _ok + ["sheet_" + x for x in _sheets]:
             _c[_i] = int(_c.get(_i, 0)) + 1
         (WORK / "redraws.json").write_text(json.dumps(_c), encoding="utf-8")
         try:
             _t0 = time.perf_counter()
-            with mo.status.progress_bar(total=len(_ok), title="Đang vẽ lại") as _bar:
-                _n = draw_stills(shots, only=set(_ok), progress=_bar)
+            with mo.status.progress_bar(total=max(1, len(_ok)), title="Đang vẽ lại") as _bar:
+                _n = draw_stills(shots, only=set(_ok), progress=_bar) + draw_sheets(only=set(_sheets))
             _msg = f"Đã vẽ lại {_n} tranh trong {time.perf_counter() - _t0:.0f} s."
         except Exception:
             mo.stop(True, error_report("redraw"))
@@ -1408,6 +1489,12 @@ def _(WORK, draw_stills, error_report, free_gpu, free_zimage_btn, json, mo, redr
             _msg = f"Đã vẽ {_n} tranh trong {time.perf_counter() - _t0:.0f} s (gồm tải model nếu là lần đầu)."
         except Exception:
             mo.stop(True, error_report("stills"))
+    if sheet_btn.value:
+        try:
+            with mo.status.spinner(title="Đang vẽ bảng nhân vật..."):
+                _msg = f"Đã vẽ {draw_sheets()} bảng nhân vật."
+        except Exception:
+            mo.stop(True, error_report("sheets"))
     if free_zimage_btn.value:
         free_gpu("zimage")
         shutil.rmtree(HF_CACHE / ("models--" + MODELS["zimage"][0].replace("/", "--")), ignore_errors=True)
@@ -1418,7 +1505,13 @@ def _(WORK, draw_stills, error_report, free_gpu, free_zimage_btn, json, mo, redr
         mo.md(f"## 3. Tranh khởi đầu\n\n{len(_have)}/{len(_own)} tranh đã có (cảnh ghi `@Lxx` dùng lại tranh của cảnh "
               "đó). Tranh của bạn đặt ở `avp_full/stills_upload/<mã cảnh>.png` sẽ được dùng thay. Xem kỹ: trống "
               "đồng không có chân, không đồ vật hiện đại, không chữ, đúng trang phục."),
-        mo.hstack([still_btn, free_zimage_btn]), mo.hstack([redraw_in, redraw_btn]), mo.md(_msg),
+        mo.hstack([still_btn, sheet_btn, free_zimage_btn]), mo.hstack([redraw_in, redraw_btn]), mo.md(_msg),
+        mo.md("**3b. Bảng nhân vật** (chỉ cần cho chế độ video THAM CHIẾU): mỗi nhân vật một tranh toàn thân trên nền "
+              "trơn; model video lấy mặt, tóc, mũ và trang phục từ đó cho mọi cảnh có nhân vật ấy. Vẽ lại một bảng: "
+              f"gõ mã nhân vật ({', '.join(CHARACTERS)}) vào ô vẽ lại. Tranh của bạn: "
+              "`stills_upload/sheet_<mã>.png`."),
+        mo.hstack([mo.vstack([mo.image(src=thumb(sheet_path(_c2), 220)), mo.md(f"**{_c2}**")]) for _c2 in CHARACTERS
+                   if sheet_path(_c2).exists()], wrap=True),
         mo.hstack(_grid, wrap=True) if _grid else mo.md("_Chưa có tranh._"),
     ])
     return
@@ -1456,9 +1549,9 @@ def _(dl_btn, error_report, free_gb, local_snap, mo, sh, snap, time, WORK):
 
 
 @app.cell
-def _(CACHE, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, GUIDANCE, H3_MODELS, HF_CACHE, LINES, MODELS, NEGATIVE,
+def _(CACHE, CHARACTERS, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, GUIDANCE, H3_MODELS, HF_CACHE, LINES, MODELS, NEGATIVE,
       SPEED_MODES, STORE, VIDEO_STYLE, WORK, Image, ImageOps, cv2, free_gpu, json, key_of, local_snap, np, read_json,
-      sf, sh, shots, snap, torch):
+      sf, sh, sheet_path, shots, snap, torch):
     # ---------------------------------------------------------------- video functions
     import threading
     from concurrent.futures import ThreadPoolExecutor
@@ -1493,8 +1586,8 @@ def _(CACHE, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, GUIDANCE, H3_MODELS, HF_CACHE, LIN
         parts = parts_of(s, mode)
         model = SPEED_MODES[mode][3]
         if model in H3_MODELS:
-            key = key_of(str(still_file.name), h3_prompt(s, model), clip_seed(s), SPEED_MODES[mode][:4], parts,
-                         MODELS[model][1], canvas_of(mode), "h3p2")
+            key = key_of(str(still_file.name), _prompt_of(s, mode), clip_seed(s), SPEED_MODES[mode][:4], parts,
+                         MODELS[model][1], canvas_of(mode), "h3p2", *_ref_sig(s, mode))
         else:
             key = key_of(str(still_file.name), video_prompt(s), clip_seed(s), SPEED_MODES[mode][:4], parts[:k + 1],
                          MODELS[model][1], CLIP_W, CLIP_H, "vae-bf16")
@@ -1573,14 +1666,42 @@ def _(CACHE, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, GUIDANCE, H3_MODELS, HF_CACHE, LIN
                 + f"{pic.rstrip('. ')}. {motion.rstrip('. ')}." for k, (a, b, _i, pic, motion) in enumerate(mem))
         return {"visual": visual, "sound": _sound_hint(*[m[2] for m in mem])}
 
-    def format_h3_prompt(fields, model, multi):
+    def ref_sheets(s, mode):
+        """Character sheets that go in as reference images for this unit: [(id, name, file)], in the order the
+        characters first appear, at most 2 at 480p and 1 at 768p (each costs the model thousands of tokens)."""
+        if SPEED_MODES[mode][3] != "pika_ref":
+            return []
+        text = " ".join(m[3] for m in members_of(s))
+        found = sorted((text.find(desc), cid) for cid, (_n, desc) in CHARACTERS.items() if desc in text)
+        out = [(cid, CHARACTERS[cid][0], sheet_path(cid)) for _pos, cid in found if sheet_path(cid).exists()]
+        return out[:2 if canvas_of(mode)[1] <= 480 else 1]
+
+    def _ref_sig(s, mode):
+        return [f"{cid}:{f.name}" for cid, _n, f in ref_sheets(s, mode)]
+
+    def _prompt_of(s, mode):
+        return h3_prompt(s, SPEED_MODES[mode][3], ref_sheets(s, mode))
+
+    def format_h3_prompt(fields, model, multi, sheets=()):
         visual = fields["visual"].strip()
         sound = fields["sound"].strip().rstrip(".") + "."
-        if model == "pika_h3":
+        if model in ("pika_h3", "pika_ref"):
             cuts = ("Hard cuts only at the shot times given; every shot keeps the same characters, costumes, colours "
                     "and painted style as Image 1." if multi else "One continuous shot with no cuts.")
-            return (f"Image 1 is the exact opening frame: keep its characters, clothing, colours, composition and "
-                    f"hand-painted look exactly as in Image 1. Style: {H3_STYLE}.\n\n{visual}\n\n{cuts} Everything "
+            if model == "pika_ref":
+                # the pipeline itself labels the references "<Picture 1>: ", "<Picture 2>: ", ... in this order
+                who = "".join(
+                    f" Image {k + 2} (<Picture {k + 2}>) is a character sheet of {name}: use it as identity evidence "
+                    "only, for that character's face, hair, headdress, clothing and colours in every shot where "
+                    "they appear; its plain background and standing pose are never shown."
+                    for k, (_c, name, _f) in enumerate(sheets))
+                head = ("References: Image 1 (<Picture 1>) is the approved opening frame of this clip. Shot 1 opens "
+                        "on exactly the composition of Image 1: the same framing, setting, characters, colours and "
+                        f"hand-painted look.{who} Style: {H3_STYLE}.")
+            else:
+                head = ("Image 1 is the exact opening frame: keep its characters, clothing, colours, composition and "
+                        f"hand-painted look exactly as in Image 1. Style: {H3_STYLE}.")
+            return (f"{head}\n\n{visual}\n\n{cuts} Everything "
                     "moves at normal real-time speed with real weight and follow-through: no slow motion, never "
                     "frozen, no morphing. No on-screen text, no captions, no logos, no subtitles.\n\n"
                     f"Sound: {sound} Natural diegetic sound only, synchronized with the action. No music, no score. "
@@ -1596,8 +1717,8 @@ def _(CACHE, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, GUIDANCE, H3_MODELS, HF_CACHE, LIN
             return d
         return template_fields(s)
 
-    def h3_prompt(s, model):
-        return format_h3_prompt(h3_fields(s), model, bool(s.get("members")))
+    def h3_prompt(s, model, sheets=()):
+        return format_h3_prompt(h3_fields(s), model, bool(s.get("members")), sheets)
 
     def director_brief(s):
         """Instructions for the Qwen3-VL-32B conditioner, used as a film director that looks at the start frame."""
@@ -1853,7 +1974,8 @@ def _(CACHE, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, GUIDANCE, H3_MODELS, HF_CACHE, LIN
         from diffusers import ModularPipeline
         from diffusers.modular_pipelines import SequentialPipelineBlocks
         repo, rev = MODELS[model]
-        full = ModularPipeline.from_pretrained(repo, revision=rev, cache_dir=str(HF_CACHE), workflow="fl2va")
+        full = ModularPipeline.from_pretrained(repo, revision=rev, cache_dir=str(HF_CACHE),
+                                               workflow="ref2va" if model == "pika_ref" else "fl2va")
         sub = full.blocks.sub_blocks
         heads = [k.split(".")[0] for k in sub]
         if "text_encoder" not in heads:
@@ -1876,11 +1998,21 @@ def _(CACHE, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, GUIDANCE, H3_MODELS, HF_CACHE, LIN
 
     def _h3_emb_path(s, still_file, mode):
         model = SPEED_MODES[mode][3]
-        k = key_of(str(still_file.name), h3_prompt(s, model), MODELS[model][1], canvas_of(mode), "emb2")
+        k = key_of(str(still_file.name), _prompt_of(s, mode), MODELS[model][1], canvas_of(mode), "emb2",
+                   *_ref_sig(s, mode))
         return CACHE / "h3emb" / f"{s['id']}_{model}_{k}.pt"
 
     def _h3_image(still_file, mode):
         return ImageOps.fit(Image.open(still_file).convert("RGB"), canvas_of(mode), Image.LANCZOS)
+
+    def _h3_source(s, still_file, mode):
+        """What the clip starts from. fl2va: the start frame as a hard first frame. ref2va: the start frame and the
+        character sheets as reference images (same pictures, same order, in both phases)."""
+        if SPEED_MODES[mode][3] != "pika_ref":
+            return {"image": _h3_image(still_file, mode)}
+        from diffusers.modular_pipelines.pika_h3_flex import PikaH3FlexImageReference
+        return {"references": [PikaH3FlexImageReference(image=_h3_image(still_file, mode))]
+                + [PikaH3FlexImageReference(image=Image.open(f).convert("RGB")) for _c, _n, f in ref_sheets(s, mode)]}
 
     def _direct(enc, s, still):
         """One directed prompt from the Qwen3-VL-32B conditioner looking at the start frame (greedy decoding)."""
@@ -1910,6 +2042,10 @@ def _(CACHE, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, GUIDANCE, H3_MODELS, HF_CACHE, LIN
         todo = [s for s in todo if s in need_dir or not part_path(s, 0, still_file_of(s), mode).exists()]
         if not todo:
             return 0, ""
+        ref = model == "pika_ref"
+        if ref and not any(sheet_path(c).exists() for c in CHARACTERS):
+            STORE["h3_note"] = ("Chưa có bảng nhân vật (bước 3b): chế độ THAM CHIẾU lần này chỉ dùng tranh khởi "
+                                "đầu, nhân vật không được khóa. ")
         free_gpu("video", "video_tr", "zimage", "tts", "vox", "embeds")
         t0 = _clock.perf_counter()
         if status:
@@ -1950,8 +2086,10 @@ def _(CACHE, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, GUIDANCE, H3_MODELS, HF_CACHE, LIN
                 for k, s in enumerate(need_emb):
                     if status:
                         status(f"Mã hóa kịch bản + tranh {s['id']} ({k + 1}/{len(need_emb)})...")
-                    o = enc(prompt=h3_prompt(s, model), image=_h3_image(still_file_of(s), mode), height=h_px,
-                            width=w_px, output=["prompt_embeds", "text_token_tags"])
+                    # ref2va needs num_frames already here (its setup step has no default)
+                    o = enc(prompt=_prompt_of(s, mode), height=h_px, width=w_px,
+                            output=["prompt_embeds", "text_token_tags"], **_h3_source(s, still_file_of(s), mode),
+                            **({"num_frames": min(parts_of(s, mode)[0], 360)} if ref else {}))
                     torch.save({k2: v.detach().to("cpu") for k2, v in o.items()},
                                _h3_emb_path(s, still_file_of(s), mode))
             del enc
@@ -1969,12 +2107,15 @@ def _(CACHE, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, GUIDANCE, H3_MODELS, HF_CACHE, LIN
             return 0, note_dir + STORE.pop("h3_note", "")
         if STORE.get("h3_gen_model") != model or "h3_gen" not in STORE:
             free_gpu("h3_gen")
-            gen = _h3_load(cls, gen_b, model, ["transformer", "vae", "audio_vae"],
+            gen = _h3_load(cls, gen_b, model, ["transformer_ref" if ref else "transformer", "vae", "audio_vae"],
                            {"vae": torch.float32, "audio_vae": torch.float32, "default": torch.bfloat16})
-            if model == "pika_h3":
+            if model != "h3":
                 repo, rev = MODELS[model]
-                gen.load_lora_weights(repo, weight_name="fl2va/adapter.safetensors", revision=rev,
-                                      cache_dir=str(HF_CACHE))
+                # with only transformer_ref loaded the ref2va adapter goes there; the flag makes a wrong setup fail
+                # loudly instead of loading into the wrong transformer
+                gen.load_lora_weights(repo, weight_name=("ref2va" if ref else "fl2va") + "/adapter.safetensors",
+                                      revision=rev, cache_dir=str(HF_CACHE),
+                                      **({"load_into_transformer_ref": True} if ref else {}))
             STORE["h3_gen"], STORE["h3_gen_model"] = gen, model
         gen = STORE["h3_gen"]
         made = 0
@@ -1986,7 +2127,7 @@ def _(CACHE, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, GUIDANCE, H3_MODELS, HF_CACHE, LIN
             path = part_path(s, 0, still, mode)
             nf = parts_of(s, mode)[0]
             e = torch.load(_h3_emb_path(s, still, mode))
-            extra = {} if model == "pika_h3" else {"num_inference_steps": steps}
+            extra = {"num_inference_steps": steps} if model == "h3" else {}
             torch.cuda.reset_peak_memory_stats()
             t1 = _clock.perf_counter()
             for attempt in (0, 1):
@@ -1994,7 +2135,7 @@ def _(CACHE, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, GUIDANCE, H3_MODELS, HF_CACHE, LIN
                     with GpuSampler() as gs, torch.inference_mode():
                         # num_frames: the pipeline accepts 120-360 and snaps up to 17n+5 (360 -> 362).
                         # text_token_tags stays on the CPU: the layout step builds its index tensors there.
-                        r = gen(image=_h3_image(still, mode), height=h_px, width=w_px, num_frames=min(nf, 360),
+                        r = gen(**_h3_source(s, still, mode), height=h_px, width=w_px, num_frames=min(nf, 360),
                                 prompt_embeds=e["prompt_embeds"].to("cuda"),
                                 text_token_tags=e["text_token_tags"].to("cpu"),
                                 generator=torch.Generator("cuda").manual_seed(clip_seed(s)), output_type="np",
@@ -2430,8 +2571,105 @@ def _(np):
 
 
 @app.cell
-def _(AUDIO, FFMPEG, LINES, MUSIC_UPLOAD, SFX, SR, ambience_bed, json, loudness, music_bed, np, run_ffmpeg, sf,
-      shots, stereo, subprocess):
+def _(AUDIO, HF_CACHE, LINES, MODELS, free_gpu, key_of, np, read_json, run_ffmpeg, sf, snap, torch):
+    # ---------------------------------------------------------------- score functions (MiniMax Music 3)
+    # One instrumental cue per section of the film, written from a brief of its mood. The model has no
+    # "instrumental" switch and refuses empty lyrics: the documented way is lyrics made of structure tags only plus
+    # "instrumental, no vocals" in the description. Whether that always avoids singing is not verified: listen to
+    # every cue (step 6a plays them) and re-compose a section that has a voice in it.
+    SCORE = AUDIO / "score"
+    SCORE.mkdir(parents=True, exist_ok=True)
+    SCORE_LYRICS = "[intro]\n[instrumental]\n[outro]"
+    SCORE_STYLE = ("Instrumental film score, no vocals, no singing, no choir, no spoken words. Vietnamese traditional "
+                   "instruments with a small orchestra: dan bau monochord, dan tranh zither, bamboo flute, bronze "
+                   "gongs and deep frame drums over low strings. Cinematic, recorded in a large hall, wide stereo.")
+    SCORE_BRIEF = {
+        1: "Slow and ominous. A low drone, sparse bending monochord notes, distant bronze drum hits in the rain; "
+           "something is coming up the river. About 60 BPM, minor key.",
+        2: "Stately court music: plucked zither and soft gongs in a measured ceremonial pulse, curious and slightly "
+           "tense as two rivals arrive. About 76 BPM.",
+        3: "Urgent and bright: a fast plucked zither ostinato, a bamboo flute melody, hand drums driving forward like "
+           "a procession hurrying at dawn. About 120 BPM.",
+        4: "Epic battle: pounding war drums and bronze gongs, low strings swelling in waves, flute cries over the "
+           "storm; relentless, then exhausted and falling away at the end. About 132 BPM, minor key.",
+        5: "Quiet and reflective: a solo monochord over a soft string pad, like an old scholar remembering; unhurried "
+           "and intimate. About 66 BPM.",
+        6: "Warm and resolute: a simple rising theme on zither and strings over steady work-song drums, the patience "
+           "of people rebuilding their dikes every year; hopeful without triumph. About 84 BPM, major key.",
+        7: "The opening returns: the low drone and sparse monochord in the rain, now with the warm theme faintly "
+           "underneath; it ends on one bronze drum hit that rings out. About 60 BPM.",
+    }
+
+    def section_spans(narration):
+        tl = narration["timeline"]
+        spans, total = [], narration["total_s"]
+        for sec in sorted({ln["sec"] for ln in LINES}):
+            idx = [i for i, ln in enumerate(LINES) if ln["sec"] == sec]
+            a = 0.0 if idx[0] == 0 else tl[idx[0]]["start"] - 0.8
+            b = total if idx[-1] == len(LINES) - 1 else tl[idx[-1] + 1]["start"] - 0.8
+            spans.append((sec, a, b))
+        return spans
+
+    def _score_seed(sec):
+        return 7000 + sec + 1009 * int(read_json(SCORE / "redo.json", {}).get(str(sec), 0))
+
+    def score_path(sec, seconds):
+        # the length is rounded to 5 s so that a small change of the narration does not throw the music away
+        k = key_of(SCORE_STYLE, SCORE_BRIEF.get(sec, ""), SCORE_LYRICS, 5 * round(seconds / 5), _score_seed(sec),
+                   MODELS["music3"][1])
+        return SCORE / f"sec{sec}_{k}.wav"
+
+    def score_files(narration):
+        """{section: (file, its length in s, the length the section needs)} for the cues that exist."""
+        out = {}
+        for sec, a, b in section_spans(narration):
+            f = score_path(sec, b - a + 2.0)
+            if f.exists():
+                out[sec] = (f, sf.info(str(f)).duration, b - a + 2.0)
+        return out
+
+    def make_score(narration, only=None):
+        todo = [(sec, b - a + 2.0) for sec, a, b in section_spans(narration)
+                if sec in SCORE_BRIEF and (only is None or sec in only) and not score_path(sec, b - a + 2.0).exists()]
+        if not todo:
+            return 0
+        free_gpu("video", "video_tr", "zimage", "tts", "vox", "embeds", "h3_gen", "h3_gen_model")
+        from diffusers import ModularPipeline
+        repo, rev = MODELS["music3"]
+        snap("music3")
+        pipe = ModularPipeline.from_pretrained(repo, revision=rev, cache_dir=str(HF_CACHE))
+        # one component at a time, each moved to the GPU before the next is read: the 17 GB language model and the
+        # 10 GB transformer never sit in the 32 GB of RAM together
+        for name in list(pipe.pretrained_component_names):
+            pipe.load_components(names=[name], dtype=torch.bfloat16, revision=rev, cache_dir=str(HF_CACHE))
+            part = getattr(pipe, name, None)
+            if part is None:
+                raise RuntimeError(f"Music 3: không nạp được {name} (xem log ở trên ô).")
+            if isinstance(part, torch.nn.Module):
+                part.to("cuda")
+        try:
+            for sec, seconds in todo:
+                with torch.inference_mode():
+                    audio = pipe(prompt=f"{SCORE_STYLE} {SCORE_BRIEF[sec]}", lyrics=SCORE_LYRICS,
+                                 audio_duration=float(min(360.0, seconds)),
+                                 generator=torch.Generator("cuda").manual_seed(_score_seed(sec)), output="audios")
+                a = audio.detach().float().cpu().numpy() if hasattr(audio, "detach") else np.asarray(audio, np.float32)
+                a = a.reshape(-1, a.shape[-1]).T                      # (batch, channels, samples) -> (samples, ch)
+                f = score_path(sec, seconds)
+                sf.write(f, np.clip(a, -1, 1), int(pipe.sampling_rate), subtype="PCM_24")
+                # a small file for the listening check in the notebook
+                run_ffmpeg(["-i", f, "-ac", 1, "-ar", 16000, "-c:a", "pcm_s16le", f.with_suffix(".preview.wav")])
+        finally:
+            del pipe
+            free_gpu("none")
+        return len(todo)
+
+    return SCORE, make_score, score_files, section_spans
+
+
+@app.cell
+def _(AUDIO, FFMPEG, LINES, MUSIC_UPLOAD, SFX, SR, ambience_bed, json, loudness, music_bed, np, run_ffmpeg,
+      section_spans, sf, shots, stereo, subprocess):
     # ---------------------------------------------------------------- mixing functions
     def _decode(path):
         """Any audio file -> 48 kHz stereo float32 (ffmpeg's resampler)."""
@@ -2447,16 +2685,6 @@ def _(AUDIO, FFMPEG, LINES, MUSIC_UPLOAD, SFX, SR, ambience_bed, json, loudness,
         n = int(seconds * SR)
         reps = int(np.ceil(n / len(x)))
         return np.tile(x, (reps, 1))[:n].copy()
-
-    def _section_spans(narration):
-        tl = narration["timeline"]
-        spans, total = [], narration["total_s"]
-        for sec in sorted({ln["sec"] for ln in LINES}):
-            idx = [i for i, ln in enumerate(LINES) if ln["sec"] == sec]
-            a = 0.0 if idx[0] == 0 else tl[idx[0]]["start"] - 0.8
-            b = total if idx[-1] == len(LINES) - 1 else tl[idx[-1] + 1]["start"] - 0.8
-            spans.append((sec, a, b))
-        return spans
 
     def _fade(x, sec_in, sec_out):
         n = len(x)
@@ -2496,36 +2724,47 @@ def _(AUDIO, FFMPEG, LINES, MUSIC_UPLOAD, SFX, SR, ambience_bed, json, loudness,
             used += 1
         return bed, used
 
-    def build_mix(narration, amb_mode="synth", clip_audio=()):
+    def build_mix(narration, amb_mode="synth", clip_audio=(), score=None):
+        """`score`: {section: music file} composed by the music model; your own uploads come first, sections without
+        either get the synthesised bed."""
         total = narration["total_s"]
         n = int(np.ceil(total * SR))
         voice = sf.read(narration["wav"], dtype="float32")[0]
         voice = np.pad(voice, (0, max(0, n - len(voice))))[:n]
         v2 = stereo(voice)
-        spans = _section_spans(narration)
+        spans = section_spans(narration)
         uploads = sorted([p for p in MUSIC_UPLOAD.iterdir() if p.suffix.lower() in (".wav", ".mp3", ".flac", ".ogg",
                                                                                      ".m4a")])
         by_sec = {int(p.stem[3:]): p for p in uploads if p.stem.lower().startswith("sec") and p.stem[3:].isdigit()}
         music = np.zeros((n, 2), np.float32)
         amb = np.zeros((n, 2), np.float32)
         music_src = "tự tổng hợp"
-        if uploads and not by_sec:          # one file for the whole episode
+        whole = bool(uploads and not by_sec)
+        score = {} if whole else dict(score or {})
+        n_up = n_score = 0
+        if whole:                           # one file for the whole episode
             music = _fade(_read_any(uploads[0], total), 2.0, 4.0)
             music_src = f"file tải lên: {uploads[0].name}"
         for sec, a, b in spans:
             seg_n = int((b - a + 2.0) * SR)
             i0 = int(max(0.0, a - 1.0) * SR)
-            if not (uploads and not by_sec):
-                bed = _read_any(by_sec[sec], b - a + 2.0) if sec in by_sec else music_bed(sec, b - a + 2.0)
+            if not whole:
+                src = by_sec.get(sec) or score.get(sec)
+                bed = _read_any(src, b - a + 2.0) if src else music_bed(sec, b - a + 2.0)
                 bed = _fade(bed[:seg_n], 2.0, 2.0)
                 m = min(seg_n, n - i0)
                 music[i0:i0 + m] += bed[:m]
-                if sec in by_sec:
-                    music_src = "file tải lên theo phần"
+                n_up += sec in by_sec
+                n_score += sec not in by_sec and sec in score
             rainy = sec in (1, 4, 7)
             amb_seg = ambience_bed(b - a + 2.0, rainy, 300 + sec * 7)[:seg_n]
             m = min(seg_n, n - i0)
             amb[i0:i0 + m] += amb_seg[:m]
+        if n_up or n_score:
+            music_src = ", ".join(x for x in (f"file tải lên ({n_up} phần)" if n_up else "",
+                                              f"MiniMax Music 3 ({n_score} phần)" if n_score else "",
+                                              "tự tổng hợp cho phần còn lại" if n_up + n_score < len(spans) else "")
+                                  if x)
         # effects at the start of their lines; a title swell on the title card
         fx = np.zeros((n, 2), np.float32)
         placed = []
@@ -2599,8 +2838,9 @@ def _(AUDIO, FFMPEG, LINES, MUSIC_UPLOAD, SFX, SR, ambience_bed, json, loudness,
 
 
 @app.cell
-def _(AUDIO, MUSIC_UPLOAD, amb_pick, build_mix, clip_audio_files, error_report, mo, narration, read_json, shots,
-      sound_btn, still_path, units):
+def _(AUDIO, MUSIC_UPLOAD, SCORE, SECTION_NAMES, amb_pick, build_mix, clip_audio_files, error_report, json,
+      make_score, mo, music_pick, narration, read_json, score_btn, score_files, score_redo_in, shots, sound_btn,
+      still_path, time, units):
     # ---------------------------------------------------------------- 6. sound
     mo.stop(narration is None, mo.md("## 6. Âm thanh\n\n_Làm bước 1 trước._"))
     mix_info = None
@@ -2610,10 +2850,26 @@ def _(AUDIO, MUSIC_UPLOAD, amb_pick, build_mix, clip_audio_files, error_report, 
         _w = clip_audio_files(_s, still_path(_by, _s["still_id"]))
         if _w is not None:
             _clip_audio.append((_s["start"], _s["frames"] / 24.0, _w, _s["int"]))
+    _score_msg = ""
+    if score_btn.value:
+        _redo = sorted({int(x) for x in score_redo_in.value.replace(";", ",").split(",") if x.strip().isdigit()})
+        if _redo:
+            _c = read_json(SCORE / "redo.json", {})
+            for _i in _redo:
+                _c[str(_i)] = int(_c.get(str(_i), 0)) + 1
+            (SCORE / "redo.json").write_text(json.dumps(_c), encoding="utf-8")
+        try:
+            _t0 = time.perf_counter()
+            with mo.status.spinner(title="Đang soạn nhạc từng phần (lần đầu tải khoảng 29 GB)..."):
+                _n = make_score(narration, only=set(_redo) if _redo else None)
+            _score_msg = f"Đã soạn {_n} phần nhạc trong {time.perf_counter() - _t0:.0f} s."
+        except Exception:
+            mo.stop(True, error_report("score"))
+    _score = score_files(narration) if music_pick.value == "model" else {}
     if sound_btn.value:
         try:
             with mo.status.spinner(title="Đang tổng hợp nhạc, tiếng môi trường, hiệu ứng và trộn..."):
-                mix_info = build_mix(narration, amb_pick.value, _clip_audio)
+                mix_info = build_mix(narration, amb_pick.value, _clip_audio, {_k: _v[0] for _k, _v in _score.items()})
         except Exception:
             mo.stop(True, error_report("sound"))
     elif (AUDIO / "mix.json").exists():
@@ -2640,6 +2896,16 @@ def _(AUDIO, MUSIC_UPLOAD, amb_pick, build_mix, clip_audio_files, error_report, 
               f"7 dB khi có lời.\n\nClip H3 có sẵn tiếng khớp hình (mưa, sấm, trống, nước lũ đúng lúc trong cảnh): "
               f"hiện có **{len(_clip_audio)}/{len(units)}** clip có tiếng H3. Mỗi clip được chỉnh về mức to theo "
               "độ căng của cảnh và nối chồng nửa giây qua chỗ cắt. Làm lại bước này sau khi tạo thêm clip."),
+        mo.md("**6a. Nhạc nền bằng model (tùy chọn, thử nghiệm).** MiniMax Music 3 soạn một đoạn nhạc không lời "
+              "cho từng phần theo tâm trạng của phần đó (nhạc cụ dân tộc Việt + dàn nhạc nhỏ). Model không có nút "
+              "\"không lời\" riêng nên **hãy nghe từng đoạn**: đoạn nào có giọng hát thì gõ số phần để soạn lại. "
+              "Đoạn ngắn hơn phần của nó sẽ được lặp lại. Phần chưa có nhạc model dùng nhạc tổng hợp."),
+        music_pick, mo.hstack([score_redo_in, score_btn]), mo.md(_score_msg),
+        mo.hstack([mo.vstack([
+            mo.md(f"**Phần {_k}: {SECTION_NAMES.get(_k, '')}** · {_v[1]:.0f} s / cần {_v[2]:.0f} s"),
+            mo.audio(src=open(_v[0].with_suffix(".preview.wav"), "rb").read())
+            if _v[0].with_suffix(".preview.wav").exists() else mo.md("_(không có bản nghe thử)_")])
+            for _k, _v in sorted(_score.items())], wrap=True) if _score else mo.md(""),
         amb_pick, sound_btn, _out,
     ])
     return (mix_info,)
@@ -2964,7 +3230,9 @@ def _(AI_DISCLOSURE, FFMPEG, FPS, MODEL_LABEL, NONCOMMERCIAL, OUT, SPEED_MODES, 
     def _disclosure():
         video = ", ".join(sorted({MODEL_LABEL[m] for m in _used.values()})) or "none"
         voice = "VoxCPM2" if narration.get("engine") == "voxcpm" else "Kokoro"
-        return AI_DISCLOSURE.format(video=video, voice=voice)
+        music = ("Music was generated with an AI model (MiniMax-Music3)." if "Music 3" in mix_info.get("music", "")
+                 else "Music was synthesised in code or supplied by the channel.")
+        return AI_DISCLOSURE.format(video=video, voice=voice, music=music)
 
     def _checks(info):
         rows = []
@@ -3012,7 +3280,10 @@ def _(AI_DISCLOSURE, FFMPEG, FPS, MODEL_LABEL, NONCOMMERCIAL, OUT, SPEED_MODES, 
                 _rows, _loud = _checks(_info)
                 _all = all(ok for _, ok, _ in _rows)
                 youtube_notes(narration, notes, _all, _disclosure(),
-                              sorted({NONCOMMERCIAL[m] for m in _used.values() if m in NONCOMMERCIAL}))
+                              sorted({NONCOMMERCIAL[m] for m in _used.values() if m in NONCOMMERCIAL})
+                              + (["Nhạc: MiniMax-Music3 Community License (được dùng thương mại có điều kiện: phải "
+                                  "ghi tên MiniMax-Music3; xem lại trước khi đăng)"]
+                                 if "Music 3" in mix_info.get("music", "") else []))
                 run_ffmpeg(["-i", final, "-vf", "scale=960:540:flags=lanczos", "-c:v", "libx264", "-preset", "fast",
                             "-crf", 27, "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart",
                             OUT / "preview_540p.mp4"])
