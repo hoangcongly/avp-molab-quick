@@ -62,14 +62,28 @@ def _():
     return (mo,)
 
 
+@app.cell(hide_code=True)
+def _():
+    # ---------------------------------------------------------------- 0a. the film packed into this file
+    # studio.py replaces the next line when it writes films/<film>/source/<CODE>_molab_sNNN.py: the script, the
+    # settings, the queue and the approved start frames of one film, as a zip in base64. Empty = the built-in film.
+    FILM_PACKAGE_B64 = ""   # AVP:FILM_PACKAGE
+    return (FILM_PACKAGE_B64,)
+
+
 @app.cell
 def _(mo):
     mo.md(
         """
-        # A001 - Sơn Tinh và Thủy Tinh: cả tập là phim chuyển động có tiếng
+        # Xưởng phim AI: notebook tạo hình, tiếng và dựng phim trên molab
 
         Bấm từng nút **từ trên xuống**, đợi ô đó xong rồi mới bấm nút sau, và ngồi trước máy trong lúc chạy.
 
+        0b. **Phim đóng sẵn trong file này:** file do xưởng phim trên máy xuất ra (`films/<phim>/source/*_molab_sNNN.py`)
+            đã chứa kịch bản, cấu hình, hàng đợi và tranh đã duyệt của một phim. Ô **0b** cho biết phim nào đang nạp;
+            bấm một nút **Chạy hàng đợi từ Frontend**. Kết quả được đóng gói `*_ket_qua_*.zip`: nếu đã đặt nơi đồng bộ
+            (ô **0d**) thì gói và tiến trình tự ghi ra đó, không thì bấm nút tải về. Vẫn có thể thả riêng một file
+            `*_gui_molab.json` vào ô 0b như trước.
         1. **Giọng đọc**: chọn giọng (Kokoro, hoặc VoxCPM2 diễn cảm hơn) rồi nghe thử. Mọi bước sau dựa vào thời
            lượng của giọng đang chọn, nên chọn giọng trước khi làm clip.
         2. **Kế hoạch cảnh**: bảng tất cả cảnh và độ dài.
@@ -86,6 +100,340 @@ def _(mo):
         xóa, nên tải video về ngay khi dựng xong.
         """
     )
+    return
+
+
+@app.cell
+def _(mo):
+    # ---------------------------------------------------------------- 0b. frontend sync widgets
+    frontend_file = mo.ui.file(
+        filetypes=[".json"],
+        kind="area",
+        label="Thả file *_gui_molab.json xuất từ frontend vào đây (tùy chọn)",
+    )
+    clear_fe_btn = mo.ui.run_button(label="Gỡ gói frontend (về mặc định)", kind="neutral")
+    fe_run_btn = mo.ui.run_button(label="▶ Chạy trọn gói hàng đợi từ Frontend", kind="success")
+    ship_btn = mo.ui.run_button(label="Đóng gói phần mới và gửi về máy", kind="neutral")
+    drive_btn = mo.ui.run_button(label="Đăng nhập Google Drive cho phiên này", kind="neutral")
+    return clear_fe_btn, drive_btn, fe_run_btn, frontend_file, ship_btn
+
+
+@app.cell
+def _(BASE_CHARACTERS, BASE_DISSOLVE, BASE_LEXICON, BASE_LINES, BASE_NEGATIVE, BASE_SECTION_NAMES, BASE_SOURCES,
+      BASE_STYLE, BASE_SUBTITLE, BASE_TITLE, BASE_TITLE_AFTER_LINE, BASE_VIDEO_STYLE, BASE_VIDEO_TITLE, BASE_VOICE,
+      BASE_VOICE_LANG, clear_fe_btn, FILM_PACKAGE_B64, frontend_file, mo, SPEED_MODES, UPLOAD, WORK):
+    # ---------------------------------------------------------------- 0b. load & apply frontend bundle
+    import json as _fe_json
+
+    _bundle_path = WORK / "frontend_bundle.json"
+    _fe_err = ""
+    if clear_fe_btn.value:
+        if _bundle_path.exists():
+            _bundle_path.unlink()
+    elif frontend_file.value:
+        try:
+            _raw_bytes = frontend_file.value[0].contents
+            _parsed = _fe_json.loads(_raw_bytes.decode("utf-8"))
+            if not isinstance(_parsed, dict):
+                raise ValueError("File JSON phải là đối tượng.")
+            _bundle_path.write_text(_fe_json.dumps(_parsed, ensure_ascii=False, indent=1), encoding="utf-8")
+        except Exception as _exc:
+            _fe_err = f"Không đọc được file frontend: `{type(_exc).__name__}: {_exc}`."
+
+    _bundle = None
+    if _bundle_path.exists():
+        try:
+            _bundle = _fe_json.loads(_bundle_path.read_text(encoding="utf-8"))
+        except Exception as _exc:
+            _fe_err = f"Không đọc được `{_bundle_path.name}`: `{_exc}`."
+
+    # The film packed into this file (cell 0a). It is used unless a newer bundle was dropped into the box above.
+    _packed, _pkg_stills = None, []
+    if FILM_PACKAGE_B64:
+        import base64 as _b64
+        import io as _pio
+        import zipfile as _pzf
+        import zlib as _zlib
+        try:
+            _pz = _pzf.ZipFile(_pio.BytesIO(_b64.b64decode(FILM_PACKAGE_B64)))
+            _packed = _fe_json.loads(_pz.read("bundle.json").decode("utf-8"))
+            if _bundle is None or str(_packed.get("exportedAt") or "") >= str(_bundle.get("exportedAt") or ""):
+                _bundle = _packed
+        except Exception as _exc:
+            _fe_err = f"Không đọc được gói phim đóng sẵn trong file: `{type(_exc).__name__}: {_exc}`."
+        if _packed is not None:
+            # approved start frames travel inside the package: they land in stills_upload/, where step 3 takes
+            # them instead of drawing. Frames from an older package that are no longer attached are removed.
+            try:
+                from PIL import Image as _PImage
+                _keep = set()
+                for _n in _pz.namelist():
+                    if not (_n.startswith("stills/") and _n.lower().endswith((".jpg", ".jpeg", ".png"))):
+                        continue
+                    _sid = _n.split("/")[-1].rsplit(".", 1)[0]
+                    _raw = _pz.read(_n)
+                    _sig = f"{len(_raw)}-{_zlib.crc32(_raw)}"
+                    _dst, _mark = UPLOAD / f"{_sid}.png", UPLOAD / f"{_sid}.from_package"
+                    if not (_dst.exists() and _mark.exists() and _mark.read_text() == _sig):
+                        _PImage.open(_pio.BytesIO(_raw)).convert("RGB").save(_dst, "PNG")
+                        _mark.write_text(_sig)
+                    _keep.add(_sid)
+                    _pkg_stills.append(_sid)
+                for _mark in UPLOAD.glob("*.from_package"):
+                    if _mark.stem not in _keep:
+                        (UPLOAD / f"{_mark.stem}.png").unlink(missing_ok=True)
+                        _mark.unlink(missing_ok=True)
+            except Exception as _exc:
+                _fe_err = f"Không giải nén được tranh kèm trong gói phim: `{type(_exc).__name__}: {_exc}`."
+
+    def _pick_speed_mode(video_id):
+        _keys = list(SPEED_MODES)
+        _want = {
+            "pika768": ("pika_h3", 768),
+            "pika480": ("pika_h3", 480),
+            "pikaref480": ("pika_ref", 480),
+            "pikaref768": ("pika_ref", 768),
+            "h3base": ("h3", 768),
+            "wan5b": ("wan5b", 704),
+        }.get(video_id)
+        if not _want:
+            return _keys[0]
+        for _k in _keys:
+            _v = SPEED_MODES[_k]
+            if _v[3] == _want[0] and _v[4][1] == _want[1]:
+                return _k
+        return _keys[0]
+
+    _voice_labels = {
+        "kokoro": "Kokoro bm_george (ổn định, đã dùng)",
+        "voxcpm": "VoxCPM2: giọng kể thiết kế riêng, diễn cảm theo từng câu (thử nghiệm, phải cài thêm)",
+    }
+    _scene_labels = {
+        "shot": "Từng cảnh một clip: mỗi cảnh bắt đầu từ tranh đã duyệt",
+        "scene": "Phân đoạn liền mạch: gộp 2-5 cảnh thành một clip (tới 14 giây ở 480p, 8,5 giây ở 768p), H3 tự "
+                 "cắt cảnh (thử nghiệm)",
+    }
+    _music_labels = {
+        "music3": "Nhạc MiniMax Music 3 soạn riêng cho từng phần (thử nghiệm; bấm 6a trước)",
+        "synth": "Nhạc tự tổng hợp bằng code (đơn giản)",
+        "upload": "Nhạc tự tổng hợp bằng code (đơn giản)",
+    }
+
+    _code = str((((_bundle or {}).get("project") or {}).get("code")) or "A001").upper()
+    _is_base = not _bundle or _code == "A001"          # the film written into this notebook
+    LINES = BASE_LINES
+    CHARACTERS = dict(BASE_CHARACTERS) if _is_base else {}
+    SECTION_NAMES = dict(BASE_SECTION_NAMES)
+    TITLE_AFTER_LINE = BASE_TITLE_AFTER_LINE
+
+    _st = (_bundle or {}).get("settings") or {}
+    _proj = (_bundle or {}).get("project") or {}
+    _shot_notes = (_bundle or {}).get("shotNotes") or {}
+    _jobs = (_bundle or {}).get("jobs") or []
+    _tp = (_bundle or {}).get("testPlan") or {}
+
+    _edited_lines = 0
+    _edited_shots = 0
+    if _bundle and isinstance(_bundle.get("lines"), list) and _bundle["lines"]:
+        _new_lines = []
+        for _idx, _ln in enumerate(_bundle["lines"]):
+            _raw_shots = _ln.get("shots")
+            if isinstance(_raw_shots, list) and _raw_shots:
+                _shots_t = [(_sh.get("phrase"), str(_sh.get("picture", "")), str(_sh.get("motion", "")))
+                            for _sh in _raw_shots]
+            else:
+                _shots_t = None
+            _item = {
+                "sec": int(_ln.get("sec", 1)),
+                "text": str(_ln.get("text", "")),
+                "voice": str(_ln.get("voice", "even")),
+                "pause": float(_ln.get("pause", 0.5)),
+                "int": int(_ln.get("int", 3)),
+                "shots": _shots_t,
+                "sfx": tuple(_ln.get("sfx") or ()),
+            }
+            _new_lines.append(_item)
+            if _idx < len(BASE_LINES):
+                _b = BASE_LINES[_idx]
+                if (_item["text"] != _b["text"] or _item["voice"] != _b["voice"]
+                        or abs(_item["pause"] - _b["pause"]) > 1e-4 or _item["int"] != _b["int"]):
+                    _edited_lines += 1
+                if _item["shots"] != _b["shots"]:
+                    _edited_shots += 1
+            else:
+                _edited_lines += 1
+        LINES = _new_lines
+
+    if _proj.get("sections"):
+        SECTION_NAMES = {int(s["id"]): (s.get("en") or s.get("name") or f"Section {s['id']}")
+                         for s in _proj["sections"] if "id" in s}
+    if "titleAfterLine" in _proj and _proj["titleAfterLine"] is not None:
+        TITLE_AFTER_LINE = int(_proj["titleAfterLine"])
+    if _proj.get("characters"):
+        for _ch in _proj["characters"]:
+            _cid = str(_ch.get("id", "")).strip().lower()
+            if _cid and _ch.get("prompt"):
+                _old_name = CHARACTERS[_cid][0] if _cid in CHARACTERS else str(_ch.get("nameEn") or _ch.get("name", _cid))
+                CHARACTERS[_cid] = (_old_name, str(_ch["prompt"]))
+
+    _still_ids = [str(x).strip().upper() for x in _tp.get("stillIds", []) if str(x).strip()]
+    _sheet_ids = [str(x).strip().lower() for x in _tp.get("sheetIds", []) if str(x).strip()]
+    _clip_ids = [str(x).strip().upper() for x in _tp.get("clipIds", []) if str(x).strip()]
+    _dir_ids = [str(x).strip().upper() for x in _tp.get("directorIds", []) if str(x).strip()]
+    _redraw_default = ", ".join(dict.fromkeys(_still_ids + _sheet_ids))
+    _redo_default = ", ".join(dict.fromkeys(_clip_ids))
+
+    # Everything that belongs to one film and not to the pipeline. A package may carry it in project.production;
+    # what it leaves out falls back to the built-in film only when the package IS the built-in film.
+    import re as _fre
+    import unicodedata as _ud
+
+    _prod = _proj.get("production") or {}
+
+    def _txt(key, base):
+        _v = _prod.get(key)
+        return str(_v).strip() if isinstance(_v, str) and _v.strip() else base
+
+    TITLE = _txt("title", BASE_TITLE if _is_base else str(_proj.get("titleEn") or _proj.get("title") or _code))
+    SUBTITLE = _txt("subtitle", BASE_SUBTITLE if _is_base else str(_proj.get("subtitle") or ""))
+    VIDEO_TITLE = _txt("videoTitle", BASE_VIDEO_TITLE if _is_base else (f"{TITLE}: {SUBTITLE}" if SUBTITLE else TITLE))
+    STYLE = _txt("style", BASE_STYLE)
+    VIDEO_STYLE = _txt("videoStyle", BASE_VIDEO_STYLE)
+    NEGATIVE = _txt("negative", BASE_NEGATIVE)
+    VOICE = _txt("voice", BASE_VOICE)
+    VOICE_LANG = _txt("voiceLang", BASE_VOICE_LANG)
+    LEXICON = ([(str(_a), str(_b)) for _a, _b in _prod["lexicon"]] if isinstance(_prod.get("lexicon"), list)
+               else (BASE_LEXICON if _is_base else []))
+    SOURCES = ([str(_s) for _s in _prod["sources"]] if isinstance(_prod.get("sources"), list)
+               else (BASE_SOURCES if _is_base else []))
+    if isinstance(_proj.get("dissolveInto"), list):
+        DISSOLVE = tuple(int(_x) for _x in _proj["dissolveInto"])
+    else:
+        DISSOLVE = BASE_DISSOLVE if _is_base else tuple(sorted({_ln["sec"] for _ln in LINES}))
+
+    _ttext = str(_prod.get("thumbText") or "").strip()
+    if "\n" in _ttext or "|" in _ttext:
+        _tl = [_x.strip() for _x in _fre.split(r"[\n|]", _ttext, maxsplit=1)]
+    elif " " in _ttext and len(_ttext) > 12:
+        _gaps = [_i for _i, _c in enumerate(_ttext) if _c == " "]
+        _cut = min(_gaps, key=lambda _i: abs(_i - len(_ttext) / 2))
+        _tl = [_ttext[:_cut], _ttext[_cut + 1:]]
+    else:
+        _tl = [_ttext, ""]
+    _slug = _fre.sub(r"[^a-z0-9]+", "_", "".join(
+        _c for _c in _ud.normalize("NFD", TITLE.replace("đ", "d").replace("Đ", "D")) if _ud.category(_c) != "Mn"
+    ).lower()).strip("_")[:40] or "film"
+    FILM = {
+        "code": _code,
+        "title": str(_proj.get("title") or ("Sơn Tinh – Thủy Tinh" if _is_base else TITLE)),
+        "is_base": _is_base,
+        "packaged": _packed is not None and _bundle is _packed,
+        "source_id": str(((_bundle or {}).get("source") or {}).get("id") or ""),
+        "stem": "final_sontinh_v2" if _is_base else f"{_code}_{_slug}",
+        "thumb_shot": str(_prod.get("thumbShot") or ("L08" if _is_base else "")).strip(),
+        "thumb_lines": tuple(_tl) if _ttext else (("THE GOD WHO", "LOST A BRIDE") if _is_base else (TITLE.upper(), "")),
+        "test_ids": [str(_x).strip() for _x in (_prod.get("testIds") or (["L08", "L45", "L49"] if _is_base else []))],
+        "lines_vi": _prod.get("linesVi") if isinstance(_prod.get("linesVi"), list) else None,
+        "score_style": str(_prod.get("scoreStyle") or "").strip(),
+        "score_brief": {int(_k): str(_v) for _k, _v in (_prod.get("scoreBrief") or {}).items() if str(_v).strip()},
+        "title_candidates": [str(_x) for _x in (_prod.get("titleCandidates") or []) if str(_x).strip()],
+        "logline_en": str(_prod.get("loglineEn") or "").strip(),
+        "tags": str(_prod.get("tags") or "").strip(),
+        "fact_check": str(_prod.get("factCheck") or "").strip(),
+        "attached_stills": sorted(_pkg_stills),
+    }
+
+    FRONTEND_CFG = {
+        "active": bool(_bundle),
+        "code": str(_proj.get("code") or "A001"),
+        "title": str(_proj.get("title") or "Sơn Tinh – Thủy Tinh"),
+        "exported_at": str((_bundle or {}).get("exportedAt") or ""),
+        "settings": _st,
+        "defaults": {
+            "voice_label": _voice_labels.get(_st.get("voice"), _voice_labels["kokoro"]),
+            "speed_label": _pick_speed_mode(_st.get("video")),
+            "scene_label": _scene_labels.get(_st.get("staging"), _scene_labels["shot"]),
+            "director": _st.get("director", "on") != "off",
+            "music_label": _music_labels.get(_st.get("music"), _music_labels["music3"]),
+            "redraw_text": _redraw_default,
+            "redo_text": _redo_default,
+        },
+        "shot_notes": _shot_notes,
+        "jobs": _jobs,
+        "plan": {
+            "want_narration": bool(_tp.get("wantNarration", False)),
+            "want_all_stills": bool(_tp.get("wantAllStills", False)),
+            "still_ids": _still_ids,
+            "sheet_ids": _sheet_ids,
+            "want_all_clips": bool(_tp.get("wantAllClips", False)),
+            "clip_ids": _clip_ids,
+            "director_ids": _dir_ids,
+            "want_mix": bool(_tp.get("wantMix", False)),
+            "want_render": bool(_tp.get("wantRender", False)),
+            # which take comes next for assets the studio already holds (the counters here die with the session)
+            "redo": _tp.get("redo") if isinstance(_tp.get("redo"), dict) else {},
+        },
+    }
+
+    if FRONTEND_CFG["active"]:
+        _p = FRONTEND_CFG["plan"]
+        _q_bits = []
+        if _p["want_all_stills"]:
+            _q_bits.append("vẽ tất cả tranh còn thiếu")
+        elif _still_ids:
+            _q_bits.append(f"vẽ {len(_still_ids)} tranh (`{', '.join(_still_ids[:8])}{'…' if len(_still_ids) > 8 else ''}`)")
+        if _sheet_ids:
+            _q_bits.append(f"bảng nhân vật (`{', '.join(_sheet_ids)}`)")
+        if _p["want_all_clips"]:
+            _q_bits.append("tạo tất cả clip còn thiếu")
+        elif _clip_ids:
+            _q_bits.append(f"tạo {len(_clip_ids)} clip (`{', '.join(_clip_ids[:8])}{'…' if len(_clip_ids) > 8 else ''}`)")
+        if _dir_ids:
+            _q_bits.append(f"viết lại kịch bản clip (`{', '.join(_dir_ids[:8])}`)")
+        if _p["want_mix"]:
+            _q_bits.append("trộn âm thanh")
+        if _p["want_render"]:
+            _q_bits.append("dựng video cuối")
+        _notes_n = sum(1 for v in _shot_notes.values() if (v or {}).get("note"))
+        _summary = mo.md(
+            (f"**Phim đóng sẵn trong file này** (nguồn `{FILM['source_id'] or '?'}`"
+             + (f", kèm {len(_pkg_stills)} tranh đã duyệt" if _pkg_stills else "") + "). "
+             if FILM["packaged"] else "")
+            + f"**Đã nạp gói từ Frontend:** `{FRONTEND_CFG['code']}` — *{FRONTEND_CFG['title']}* "
+            f"(xuất lúc `{FRONTEND_CFG['exported_at'][:19] or '?'}`).\n\n"
+            f"- Kịch bản: **{len(LINES)} câu** (khác bản mặc định: {_edited_lines} câu, {_edited_shots} lời tả cảnh"
+            + (f", {_notes_n} ghi chú đạo diễn" if _notes_n else "") + ").\n"
+            f"- Cấu hình đã tự điền: giọng `{_st.get('voice', 'kokoro')}`, video `{_st.get('video', 'pika768')}`, "
+            f"dựng `{_st.get('staging', 'shot')}`, đạo diễn AI `{'bật' if FRONTEND_CFG['defaults']['director'] else 'tắt'}`, "
+            f"nhạc `{_st.get('music', 'music3')}`.\n"
+            f"- Hàng đợi cần chạy: " + (", ".join(_q_bits) if _q_bits else "_trống (sẽ chỉ đồng bộ cấu hình & kịch bản; có thể bấm chạy thử từng bước bên dưới)_") + "."
+        )
+    else:
+        _summary = mo.md("_Chưa nạp gói frontend — đang dùng kịch bản và cấu hình mặc định trong notebook._")
+
+    mo.vstack([
+        mo.md("## 0b. Cầu nối Frontend (tùy chọn)"),
+        frontend_file,
+        mo.md(f"**Lỗi:** {_fe_err}") if _fe_err else mo.md(""),
+        _summary,
+        clear_fe_btn if FRONTEND_CFG["active"] else mo.md(""),
+    ])
+    return (CHARACTERS, DISSOLVE, FILM, FRONTEND_CFG, LEXICON, LINES, NEGATIVE, SECTION_NAMES, SOURCES, STYLE,
+            SUBTITLE, TITLE, TITLE_AFTER_LINE, VIDEO_STYLE, VIDEO_TITLE, VOICE, VOICE_LANG)
+
+
+@app.cell
+def _(FRONTEND_CFG, fe_run_btn, mo):
+    # ---------------------------------------------------------------- 0c. one-click trigger for frontend queue
+    if FRONTEND_CFG["active"]:
+        _fe_out = mo.vstack([
+            mo.md("Bấm nút bên dưới để chạy lần lượt đúng các mục trong hàng đợi từ Frontend "
+                  "(tự tạo giọng đọc nếu chưa có, chỉ vẽ tranh cho các cảnh cần test, rồi tạo đúng các clip đã xếp hàng):"),
+            fe_run_btn,
+        ])
+    else:
+        _fe_out = mo.md("")
+    _fe_out
     return
 
 
@@ -187,48 +535,48 @@ def _():
     # court; the war -> the old manuscript; -> the river and its dikes; -> back to the dike). Every other change of
     # picture is a straight cut, also into "The race" and "The war", which follow on directly. In contemporary films
     # about 99% of transitions are cuts (Cutting et al. 2011, 160 films); here 4 of 95 are dissolves.
-    DISSOLVE = (2, 5, 6, 7)
+    BASE_DISSOLVE = (2, 5, 6, 7)
 
     # voice
-    VOICE, VOICE_LANG = "bm_george", "b"
+    BASE_VOICE, BASE_VOICE_LANG = "bm_george", "b"
     SPEED = {"low": 0.88, "even": 0.95, "lift": 1.02, "punch": 0.92, "staccato": 0.90}
     GAIN_DB = {1: -1.5, 2: -1.0, 3: 0.0, 4: 0.5, 5: 1.0}      # intensity -> small level change before mixing
     LEAD_IN_S, TAIL_S, PUNCH_PRE_S = 2.6, 3.2, 0.25
-    LEXICON = [("Thủy Tinh", "Twee Ting"), ("Sơn Tinh", "Sun Ting"), ("Mỵ Nương", "Mee Nung"),
+    BASE_LEXICON = [("Thủy Tinh", "Twee Ting"), ("Sơn Tinh", "Sun Ting"), ("Mỵ Nương", "Mee Nung"),
                ("Tản Viên Sơn Thánh", "Tahn Vee-en Sun Tine"), ("Tản Viên", "Tahn Vee-en"), ("Hùng", "Hoong"),
                ("Phong Châu", "Fong Chow"), ("Lĩnh Nam chích quái", "Ling Nahm chick kwai"), ("Trần", "Chun"),
                ("Ba Vì", "Bah Vee"), ("1108", "eleven oh eight"), ("1248", "twelve forty-eight")]
 
-    TITLE = "Sơn Tinh and Thủy Tinh"
-    SUBTITLE = "The God Who Lost a Bride"
-    VIDEO_TITLE = "Sơn Tinh and Thủy Tinh: The God Who Lost a Bride (Vietnamese Legend)"
+    BASE_TITLE = "Sơn Tinh and Thủy Tinh"
+    BASE_SUBTITLE = "The God Who Lost a Bride"
+    BASE_VIDEO_TITLE = "Sơn Tinh and Thủy Tinh: The God Who Lost a Bride (Vietnamese Legend)"
     # {video} and {voice} are filled in at render time with the models that were really used
     AI_DISCLOSURE = ("The illustrations (Z-Image-Turbo), their animation and scene sound ({video}) and the narration "
                      "voice ({voice}) were generated with AI tools. {music} The script is an AI-assisted retelling of "
                      "a Vietnamese legend.")
-    SOURCES = ["Lĩnh Nam chích quái (medieval collection of Vietnamese tales)",
+    BASE_SOURCES = ["Lĩnh Nam chích quái (medieval collection of Vietnamese tales)",
                "Đại Việt sử ký toàn thư (Vietnamese chronicle; dike-building entries for 1108 and 1248)"]
 
-    STYLE = ("Traditional ink-wash and gouache illustration, muted earth palette with indigo accents and small "
+    BASE_STYLE = ("Traditional ink-wash and gouache illustration, muted earth palette with indigo accents and small "
              "vermilion accents on cloth and ornaments only, fine brush linework, flat layered perspective, soft paper "
              "grain. Full-bleed composition: the painting fills the whole frame from edge to edge. Mountains and storm "
              "skies are slate-blue, indigo and forest-green. Roofs are brown thatch. Hand-painted and stylized, not "
              "photorealistic. The picture contains no text, no letters, no calligraphy, no seal stamps, no signature, "
              "no watermark, no border, no frame and no modern objects.")
-    VIDEO_STYLE = ("The whole frame stays a hand-painted traditional ink-wash and gouache illustration with visible "
+    BASE_VIDEO_STYLE = ("The whole frame stays a hand-painted traditional ink-wash and gouache illustration with visible "
                    "brush texture and flat layered colour; slow gentle camera; smooth, natural, continuous motion; "
                    "faces, hands and animals keep their shape.")
     # The Wan model card's default negative prompt contains "style, works, paintings", which would push the video
     # away from a painted look, so it is not used.
-    NEGATIVE = ("static frozen image, morphing, warping, melting shapes, distorted face, deformed hands, extra fingers, "
+    BASE_NEGATIVE = ("static frozen image, morphing, warping, melting shapes, distorted face, deformed hands, extra fingers, "
                 "extra limbs, flickering, sudden cuts, text, subtitles, letters, watermark, logo, photorealistic, "
                 "live-action footage, 3D render, CGI, glossy, oversaturated, overexposed, blurry, low quality, "
                 "jpeg artifacts")
     return (AI_DISCLOSURE, AUDIO, CACHE, CLIPS, CLIP_FPS, CLIP_H, CLIP_MAX, CLIP_W, CRF, FPS, FRAME_BUCKETS,
-            GAIN_DB, GUIDANCE, H3_MODELS, HF_CACHE, LEAD_IN_S, LEXICON, MODELS, MODEL_LABEL, MUSIC_UPLOAD, NEGATIVE, SEQ_MAX_S,
-            NONCOMMERCIAL, OUT, DISSOLVE,
-            PUNCH_PRE_S, SOURCES, SPEED, SPEED_MODES, STILLS, STILL_H, STILL_STEPS, STILL_W, STYLE, SUBTITLE, TAIL_S, TITLE, UPLOAD, VID_H,
-            VID_W, VIDEO_STYLE, VIDEO_TITLE, VOICE, VOICE_LANG, WORK, XFADE_S, os)
+            GAIN_DB, GUIDANCE, H3_MODELS, HF_CACHE, LEAD_IN_S, BASE_LEXICON, MODELS, MODEL_LABEL, MUSIC_UPLOAD, BASE_NEGATIVE, SEQ_MAX_S,
+            NONCOMMERCIAL, OUT, BASE_DISSOLVE,
+            PUNCH_PRE_S, BASE_SOURCES, SPEED, SPEED_MODES, STILLS, STILL_H, STILL_STEPS, STILL_W, BASE_STYLE, BASE_SUBTITLE, TAIL_S, BASE_TITLE, UPLOAD, VID_H,
+            VID_W, BASE_VIDEO_STYLE, BASE_VIDEO_TITLE, BASE_VOICE, BASE_VOICE_LANG, WORK, XFADE_S, os)
 
 
 @app.cell
@@ -282,7 +630,7 @@ def _():
         return {"sec": sec, "text": text, "voice": voice, "pause": pause, "int": inten, "shots": shots,
                 "sfx": tuple(sfx)}
 
-    LINES = [
+    BASE_LINES = [
         # 1. cold open
         L(1, "Picture the Red River delta in the seventh month of the lunar year.", "low", 0.6, 2,
           [(None, RAIN_NIGHT, "Rain falls steadily across the frame, the brown river flows and swells slowly, the "
@@ -616,22 +964,22 @@ def _():
                   "in the clouds far below, the summit clear",
             "Lightning flickers in the clouds below, mist drifts around the calm peaks.")], ["swell_title"]),
     ]
-    SECTION_NAMES = {1: "Cold open", 2: "The test", 3: "The race", 4: "The war", 5: "The older story",
-                     6: "What it means", 7: "Back to the dike"}
-    TITLE_AFTER_LINE = 13           # the title card sits on the long pause after line 13
+    BASE_SECTION_NAMES = {1: "Cold open", 2: "The test", 3: "The race", 4: "The war", 5: "The older story",
+                          6: "What it means", 7: "Back to the dike"}
+    BASE_TITLE_AFTER_LINE = 13      # the title card sits on the long pause after line 13
     # recurring characters with a face: id -> (name used in prompts, the fixed description used in every picture).
     # Each gets a character sheet (step 3b) that the reference video mode uses as identity evidence.
-    CHARACTERS = {"sontinh": ("Son Tinh, the mountain spirit", ST), "thuytinh": ("Thuy Tinh, the water spirit", TT),
-                  "king": ("the Hung king", KING)}
-    return CHARACTERS, LINES, SECTION_NAMES, TITLE_AFTER_LINE
+    BASE_CHARACTERS = {"sontinh": ("Son Tinh, the mountain spirit", ST), "thuytinh": ("Thuy Tinh, the water spirit", TT),
+                       "king": ("the Hung king", KING)}
+    return BASE_CHARACTERS, BASE_LINES, BASE_SECTION_NAMES, BASE_TITLE_AFTER_LINE
 
 
 @app.cell
-def _(LINES):
+def _(FILM, LINES):
     # ---------------------------------------------------------------- the same lines in Vietnamese (subtitles only)
     # One entry per narration line, in the same order. AI-written translation, not reviewed by an editor: read it
     # once before publishing. Used for the second subtitle track (final_sontinh_v2.vi.srt), never spoken.
-    LINES_VI = [
+    _BASE_VI = [
         "Hãy hình dung châu thổ sông Hồng vào tháng bảy âm lịch.",
         "Mưa đã rơi suốt nhiều ngày.",
         "Nước sông đỏ màu gỉ sắt, và vẫn đang dâng.",
@@ -727,7 +1075,14 @@ def _(LINES):
         "Và nếu bạn đứng trên đê vào một đêm như thế, chẳng khó để nghe thấy tiếng trống.",
         "Ngọn núi đang đợi.",
     ]
-    assert len(LINES_VI) == len(LINES), "LINES_VI must have one entry per narration line"
+    if isinstance(FILM["lines_vi"], list) and len(FILM["lines_vi"]) == len(LINES):
+        LINES_VI = [str(_x) for _x in FILM["lines_vi"]]            # the package brings its own translation
+    elif not FILM["is_base"]:
+        LINES_VI = [ln["text"] for ln in LINES]                    # another film without a translation: no second language
+    elif len(LINES) == len(_BASE_VI):
+        LINES_VI = _BASE_VI
+    else:
+        LINES_VI = [_BASE_VI[i] if i < len(_BASE_VI) else LINES[i]["text"] for i in range(len(LINES))]
     return (LINES_VI,)
 
 
@@ -780,10 +1135,17 @@ def _(WORK, mo):
     def key_of(*parts):
         return hashlib.sha256(json.dumps(parts, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:12]
 
+    EVENT_HOOKS = []          # cell 0d listens here to keep status.json current
+
     def log_event(**rec):
         rec["ts"] = time.strftime("%Y-%m-%dT%H:%M:%S")
         with open(WORK / "run_log.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        for _hook in list(EVENT_HOOKS):
+            try:
+                _hook(rec)
+            except Exception:
+                pass
 
     def read_json(path, default):
         try:
@@ -802,10 +1164,230 @@ def _(WORK, mo):
                 f"gpu: {gpu_line()}\ncgroup memory: {cgroup_memory()}\nram peak: {ram_peak_gib():.1f} GiB\n"
                 f"df: {sh(['df', '-h', str(WORK)])}\n{' '.join(vers)}\n\n{traceback.format_exc()[-6000:]}")
         (WORK / "last_error.txt").write_text(text, encoding="utf-8")
+        for _hook in list(EVENT_HOOKS):
+            try:
+                _hook({"stage": stage, "error": traceback.format_exc()[-1500:], "ts": time.strftime("%Y-%m-%dT%H:%M:%S")})
+            except Exception:
+                pass
         return mo.md(f"### Lỗi ở bước `{stage}` - chép nguyên khối dưới đây gửi lại\n\n```text\n{text}\n```")
 
-    return (cgroup_memory, error_report, free_gb, gpu_line, json, key_of, log_event, ram_peak_gib, read_json, sh,
+    return (EVENT_HOOKS, cgroup_memory, error_report, free_gb, gpu_line, json, key_of, log_event, ram_peak_gib,
+            read_json, sh,
             shutil, subprocess, sys, time)
+
+
+@app.cell
+def _(EVENT_HOOKS, FILM, WORK, drive_btn, gpu_line, json, mo, os, time):
+    # ---------------------------------------------------------------- 0d. sync out: progress and result packages
+    # One direction only. This notebook WRITES its progress (status.json) and its result packages to storage the
+    # operator owns. It never reads commands from anywhere: every step still starts from a button on this page.
+    # Where to write is set once in the molab Secrets panel (.env):
+    #   AVP_SYNC=gdrive:AVP_sync          a folder in the operator's own Google Drive (sign in with the button below)
+    #   AVP_SYNC=hf:<user>/<dataset>      a private Hugging Face dataset (needs HF_TOKEN with write access)
+    #   AVP_SYNC=dir:/some/path           a plain folder (used by the tests)
+    # Without it nothing leaves the notebook and the package is downloaded by hand in step 8.
+    # NOT YET RUN ON MOLAB: the Google Drive sign-in is the console flow of gdrive-fsspec (marimo's own library); how
+    # its prompt shows inside a cell, and whether the sign-in survives a new session, is unverified.
+    import builtins as _bi
+    import queue as _queue
+    import shutil as _shutil
+    import threading as _threading
+    import uuid as _uuid
+    from pathlib import Path as _SPath
+
+    SYNC_TARGET = os.environ.get("AVP_SYNC", "").strip()
+    _kind, _, _where = SYNC_TARGET.partition(":")
+    _where = _where.strip().strip("/") if _kind != "dir" else _where.strip()
+    _reg = _bi.__dict__.setdefault("_avp_sync_registry", {})     # survives re-runs of this cell: one worker thread only
+    _reg.setdefault("q", _queue.Queue())
+    _reg.setdefault("log", [])
+    _code = FILM["code"]
+
+    _sess_file = WORK / "session.json"
+    try:
+        SESSION = json.loads(_sess_file.read_text(encoding="utf-8"))
+        assert SESSION["id"]
+    except Exception:
+        SESSION = {"id": time.strftime("%Y%m%d-%H%M") + "-" + _uuid.uuid4().hex[:4], "startedAt": time.time()}
+        _sess_file.write_text(json.dumps(SESSION), encoding="utf-8")
+
+    def _put(rel, data):
+        """Write one file to the sync target. data: bytes, or the path of a file on disk."""
+        is_bytes = isinstance(data, (bytes, bytearray))
+        if _kind == "dir":
+            dst = _SPath(_where) / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dst.with_name(dst.name + ".part")
+            if is_bytes:
+                tmp.write_bytes(data)
+            else:
+                _shutil.copyfile(data, tmp)
+            os.replace(tmp, dst)
+        elif _kind == "hf":
+            from huggingface_hub import HfApi
+            api = HfApi()
+            if not _reg.get("hf_repo") == _where:
+                api.create_repo(_where, repo_type="dataset", private=True, exist_ok=True)
+                _reg["hf_repo"] = _where
+            api.upload_file(path_or_fileobj=bytes(data) if is_bytes else str(data), path_in_repo=rel, repo_id=_where,
+                            repo_type="dataset", commit_message=f"{_code}: {rel.split('/')[-1]}")
+        elif _kind == "gdrive":
+            fs = _reg.get("fs")
+            if fs is None:
+                raise RuntimeError("chưa đăng nhập Google Drive trong phiên này (nút ở ô 0d)")
+            path = f"{_where}/{rel}"
+            parent = path.rsplit("/", 1)[0]
+            if parent not in _reg.setdefault("dirs", set()):
+                fs.makedirs(parent, exist_ok=True)
+                _reg["dirs"].add(parent)
+            if is_bytes:
+                with fs.open(path, "wb") as f:
+                    f.write(data)
+            else:
+                fs.put(str(data), path)
+        else:
+            raise RuntimeError(f"AVP_SYNC không hợp lệ: {SYNC_TARGET!r}")
+
+    def _note(state, label):
+        _reg["log"].append({"at": time.time(), "state": state, "what": label})
+        del _reg["log"][:-30]
+
+    def _worker():
+        while True:
+            fn, rel, data, label = _reg["q"].get()
+            try:
+                fn(rel, data)
+                if label != "status":
+                    _note("ok", label)
+                _reg["status_fail"] = 0
+            except Exception as exc:
+                if label != "status" or _reg.get("status_fail", 0) % 15 == 0:
+                    _note("error", f"{label}: {type(exc).__name__}: {str(exc)[:200]}")
+                _reg["status_fail"] = _reg.get("status_fail", 0) + 1
+
+    if not (_reg.get("thread") and _reg["thread"].is_alive()):
+        _reg["thread"] = _threading.Thread(target=_worker, daemon=True, name="avp-sync-out")
+        _reg["thread"].start()
+
+    def sync_put(rel, data, label, wait=False):
+        """Send a file out. Returns "" when there is no target, "sent"/"queued", or the error text."""
+        if not SYNC_TARGET:
+            return ""
+        if not wait:
+            _reg["q"].put((_put, rel, data, label))
+            return "queued"
+        try:
+            _put(rel, data)
+            _note("ok", label)
+            return "sent"
+        except Exception as exc:
+            _note("error", f"{label}: {type(exc).__name__}: {str(exc)[:200]}")
+            return f"{type(exc).__name__}: {str(exc)[:300]}"
+
+    def sync_log():
+        return list(_reg["log"])
+
+    # ---- status.json: what is running, how far, how fast, what failed
+    def _status():
+        st = _reg.get("status")
+        if st is None or st.get("session") != SESSION["id"] or st.get("film") != _code:
+            st = {"schema": "avp.molab.status.v1", "film": _code, "title": FILM["title"], "source": FILM["source_id"],
+                  "session": SESSION["id"], "startedAt": SESSION["startedAt"], "job": None, "stages": {},
+                  "events": [], "errors": [], "packages": []}
+            _reg["status"] = st
+        return st
+
+    def status_push(force=False, package=None, **fields):
+        st = _status()
+        st.update(fields)
+        if package:
+            st["packages"].append(package)
+            del st["packages"][:-20]
+        now = time.time()
+        if now - _reg.get("gpu_at", 0) > 30:
+            _reg["gpu_at"], _reg["gpu"] = now, gpu_line()
+        st.update(updatedAt=now, gpu=_reg.get("gpu", ""), sync=_kind, syncLog=_reg["log"][-6:])
+        data = json.dumps(st, ensure_ascii=False).encode("utf-8")
+        (WORK / "status.json").write_bytes(data)
+        gap = 300 if _kind == "hf" else 20            # a dataset commit per update: keep those rare
+        if SYNC_TARGET and (force or now - _reg.get("pushed", 0) >= gap):
+            _reg["pushed"] = now
+            _reg["q"].put((_put, f"{_code}/status.json", data, "status"))
+
+    def _on_event(rec):
+        st = _status()
+        stage = str(rec.get("stage") or "?")
+        if rec.get("error"):
+            st["errors"].append({"at": time.time(), "stage": stage, "text": str(rec["error"])[-1500:]})
+            del st["errors"][:-10]
+            status_push(force=True)
+            return
+        g = st["stages"].setdefault(stage, {"n": 0, "wall": 0.0, "frames": 0, "last": None, "lastWall": None, "vram": 0.0})
+        g["n"] += 1
+        wall = rec.get("wall_s")
+        if isinstance(wall, (int, float)):
+            g["wall"] = round(g["wall"] + wall, 1)
+            g["lastWall"] = wall
+        g["frames"] += int(rec.get("frames") or 0)
+        g["last"] = rec.get("shot")
+        g["vram"] = max(g["vram"], float(rec.get("peak_vram_gib") or 0))
+        mode = rec.get("mode")
+        if isinstance(mode, (list, tuple)) and len(mode) > 3:
+            g["model"] = str(mode[3])
+        st["events"].append({k: rec[k] for k in ("ts", "stage", "shot", "wall_s", "frames", "peak_vram_gib", "gpu_util")
+                             if rec.get(k) is not None})
+        del st["events"][:-40]
+        job = st.get("job")
+        if job and not job.get("finished") and job["stage"] == stage:
+            job["done"] = min(job["total"], job["done"] + 1)
+            job["current"] = rec.get("shot")
+            spent = time.time() - job["startedAt"]
+            job["avgS"] = round(spent / job["done"], 1)
+            job["etaS"] = round((job["total"] - job["done"]) * spent / job["done"])
+        status_push()
+
+    EVENT_HOOKS[:] = [_on_event]
+
+    def status_begin(stage, total, label):
+        _status()["job"] = {"stage": stage, "label": label, "total": int(total), "done": 0, "current": None,
+                            "startedAt": time.time(), "finished": False, "ok": True, "avgS": None, "etaS": None}
+        status_push(force=True)
+
+    def status_end(note="", ok=True):
+        job = _status().get("job")
+        if job:
+            job.update(finished=True, ok=bool(ok), note=note, endedAt=time.time(), etaS=0)
+        status_push(force=True)
+
+    _drive_msg = ""
+    if _kind == "gdrive" and drive_btn.value:
+        try:
+            from gdrive_fsspec import GoogleDriveFileSystem
+            _reg["fs"] = GoogleDriveFileSystem(use_listings_cache=False, skip_instance_cache=True,
+                                               auth_kwargs={"use_local_webserver": False})
+            _reg["fs"].makedirs(f"{_where}/{_code}/results", exist_ok=True)
+            _reg["dirs"] = {f"{_where}/{_code}/results", f"{_where}/{_code}"}
+            _drive_msg = "Đã đăng nhập Google Drive."
+        except Exception as _exc:
+            _drive_msg = f"Chưa đăng nhập được Google Drive: `{type(_exc).__name__}: {str(_exc)[:300]}`"
+    status_push(force=bool(SYNC_TARGET))
+
+    _lines = ["## 0d. Ghi tiến trình và kết quả ra nơi đồng bộ (tùy chọn)"]
+    if not SYNC_TARGET:
+        _lines.append("_Chưa đặt nơi đồng bộ (biến `AVP_SYNC` trong bảng Secrets). Notebook vẫn chạy bình thường; "
+                      "tiến trình chỉ hiện ở đây và gói kết quả tải bằng nút ở bước 8._")
+    else:
+        _lines.append(f"Nơi ghi: `{SYNC_TARGET}` · phim `{_code}` · phiên `{SESSION['id']}`. Notebook chỉ **ghi ra**: "
+                      "`status.json` (tiến trình, tốc độ, lỗi) và các gói `results/*.zip`. Nó không đọc lệnh từ đâu cả.")
+        if _kind == "gdrive":
+            _lines.append("Google Drive: " + ("**đã đăng nhập trong phiên này.**" if _reg.get("fs") is not None
+                                              else "**chưa đăng nhập:** bấm nút dưới đây và làm theo hướng dẫn hiện ra."))
+        for _e in _reg["log"][-4:]:
+            _lines.append(f"- {time.strftime('%H:%M:%S', time.localtime(_e['at']))} · "
+                          f"{'đã ghi' if _e['state'] == 'ok' else 'LỖI'} · {_e['what']}")
+    mo.vstack([mo.md("\n\n".join(_lines[:2]) + ("\n\n" + "\n".join(_lines[2:]) if len(_lines) > 2 else "")),
+               drive_btn if _kind == "gdrive" else mo.md(""), mo.md(_drive_msg)])
+    return SESSION, SYNC_TARGET, status_begin, status_end, status_push, sync_log, sync_put
 
 
 @app.cell
@@ -856,36 +1438,46 @@ def _(WORK, cgroup_memory, gpu_line, mo, sh, sys):
 
 
 @app.cell
-def _(SPEED_MODES, mo):
+def _(FRONTEND_CFG, SPEED_MODES, mo):
     # ---------------------------------------------------------------- all buttons and inputs
+    _d = FRONTEND_CFG["defaults"]
+    _p = FRONTEND_CFG["plan"]
     install_btn = mo.ui.run_button(label="(Dự phòng) Cài gói còn thiếu", kind="warn")
     narr_btn = mo.ui.run_button(label="1. Tạo giọng đọc", kind="success")
     voice_pick = mo.ui.dropdown(
         options={"Kokoro bm_george (ổn định, đã dùng)": "kokoro",
                  "VoxCPM2: giọng kể thiết kế riêng, diễn cảm theo từng câu (thử nghiệm, phải cài thêm)": "voxcpm"},
-        value="Kokoro bm_george (ổn định, đã dùng)", label="Giọng kể")
+        value=_d["voice_label"], label="Giọng kể")
     vox_install_btn = mo.ui.run_button(label="(Tùy chọn) Cài VoxCPM2", kind="neutral")
     scene_pick = mo.ui.dropdown(
         options={"Từng cảnh một clip: mỗi cảnh bắt đầu từ tranh đã duyệt": "shot",
                  "Phân đoạn liền mạch: gộp 2-5 cảnh thành một clip (tới 14 giây ở 480p, 8,5 giây ở 768p), H3 tự "
                  "cắt cảnh (thử nghiệm)": "scene"},
-        value="Từng cảnh một clip: mỗi cảnh bắt đầu từ tranh đã duyệt", label="Cách dựng (chỉ cho H3)")
+        value=_d["scene_label"], label="Cách dựng (chỉ cho H3)")
+    _n_fe_stills = len(_p["still_ids"])
+    fe_still_btn = mo.ui.run_button(
+        label=f"3a. Vẽ đúng {_n_fe_stills} tranh trong hàng đợi Frontend" if _n_fe_stills
+        else "3a. Vẽ tranh theo hàng đợi Frontend", kind="success")
     still_btn = mo.ui.run_button(label="3. Vẽ tất cả tranh còn thiếu", kind="success")
     sheet_btn = mo.ui.run_button(label="3b. Vẽ bảng nhân vật (cho chế độ THAM CHIẾU)", kind="neutral")
-    redraw_in = mo.ui.text(placeholder="ví dụ: L27, L29", label="Vẽ lại các tranh (mã cảnh, cách nhau dấu phẩy)",
-                           full_width=True)
+    redraw_in = mo.ui.text(value=_d["redraw_text"], placeholder="ví dụ: L27, L29",
+                           label="Vẽ lại các tranh (mã cảnh, cách nhau dấu phẩy)", full_width=True)
     redraw_btn = mo.ui.run_button(label="Vẽ lại các tranh này", kind="neutral")
     free_zimage_btn = mo.ui.run_button(label="Xóa Z-Image khỏi đĩa (33 GB) khi tranh đã ưng", kind="neutral")
     dl_btn = mo.ui.run_button(label="4. (Chỉ cho chế độ Wan cũ) Tải Wan2.2 5B (34 GB)", kind="neutral")
-    steps_pick = mo.ui.dropdown(options=list(SPEED_MODES), value=list(SPEED_MODES)[0], label="Tốc độ / chất lượng")
+    steps_pick = mo.ui.dropdown(options=list(SPEED_MODES), value=_d["speed_label"], label="Tốc độ / chất lượng")
     budget_in = mo.ui.number(start=5, stop=600, step=5, value=90, label="Chạy tối đa (phút) mỗi lần bấm")
+    _n_fe_clips = len(dict.fromkeys(_p["clip_ids"] + _p["director_ids"]))
+    fe_clip_btn = mo.ui.run_button(
+        label=f"5q. Tạo đúng {_n_fe_clips} clip trong hàng đợi Frontend" if _n_fe_clips
+        else "5q. Tạo clip theo hàng đợi Frontend", kind="success")
     test_btn = mo.ui.run_button(label="5a. Thử 3 clip (đo thời gian)", kind="success")
     clips_btn = mo.ui.run_button(label="5b. Tạo tất cả clip còn thiếu", kind="success")
-    redo_in = mo.ui.text(placeholder="ví dụ: L08, L45", label="Làm lại clip của các cảnh (đổi seed)",
-                         full_width=True)
+    redo_in = mo.ui.text(value=_d["redo_text"], placeholder="ví dụ: L08, L45",
+                         label="Làm lại clip của các cảnh (đổi seed)", full_width=True)
     redo_btn = mo.ui.run_button(label="Làm lại các clip này", kind="neutral")
-    director_cb = mo.ui.checkbox(value=True, label="Đạo diễn AI (Qwen3-VL-32B nhìn tranh) viết kịch bản hành động, "
-                                                   "góc máy và âm thanh cho từng cảnh H3")
+    director_cb = mo.ui.checkbox(value=_d["director"], label="Đạo diễn AI (Qwen3-VL-32B nhìn tranh) viết kịch bản hành động, "
+                                                             "góc máy và âm thanh cho từng cảnh H3")
     amb_pick = mo.ui.dropdown(
         options={"Tiếng H3 khớp hình + tiếng tổng hợp nhẹ (khuyên dùng)": "both", "Chỉ tiếng H3 khớp hình": "h3",
                  "Chỉ tiếng tổng hợp (cũ)": "synth"},
@@ -894,15 +1486,16 @@ def _(SPEED_MODES, mo):
     music_pick = mo.ui.dropdown(
         options={"Nhạc MiniMax Music 3 soạn riêng cho từng phần (thử nghiệm; bấm 6a trước)": "model",
                  "Nhạc tự tổng hợp bằng code (đơn giản)": "synth"},
-        value="Nhạc MiniMax Music 3 soạn riêng cho từng phần (thử nghiệm; bấm 6a trước)", label="Nhạc nền")
+        value=_d["music_label"], label="Nhạc nền")
     score_btn = mo.ui.run_button(label="6a. Soạn nhạc từng phần (MiniMax Music 3, lần đầu tải 29 GB)",
                                  kind="neutral")
     score_redo_in = mo.ui.text(placeholder="ví dụ: 4, 6", label="Soạn lại các phần (số phần; để trống = chỉ soạn "
                                                                 "phần còn thiếu)", full_width=True)
     render_btn = mo.ui.run_button(label="7. Dựng video cuối + kiểm tra", kind="success")
-    return (amb_pick, budget_in, clips_btn, director_cb, dl_btn, free_zimage_btn, install_btn, narr_btn, redo_btn,
-            music_pick, redo_in, redraw_btn, redraw_in, render_btn, scene_pick, score_btn, score_redo_in, sheet_btn,
-            sound_btn, steps_pick, still_btn, test_btn, voice_pick, vox_install_btn)
+    return (amb_pick, budget_in, clips_btn, director_cb, dl_btn, fe_clip_btn, fe_still_btn, free_zimage_btn,
+            install_btn, music_pick, narr_btn, redo_btn, redo_in, redraw_btn, redraw_in, render_btn, scene_pick,
+            score_btn, score_redo_in, sheet_btn, sound_btn, steps_pick, still_btn, test_btn, voice_pick,
+            vox_install_btn)
 
 
 @app.cell
@@ -1282,7 +1875,7 @@ def _(CACHE, GAIN_DB, HF_CACHE, LEAD_IN_S, LEXICON, LINES, MODELS, PUNCH_PRE_S, 
 
 
 @app.cell
-def _(LINES, WORK, build_narration, error_report, json, key_of, mo, narr_btn, narration_files, read_json,
+def _(LINES, WORK, build_narration, error_report, fe_run_btn, json, key_of, mo, narr_btn, narration_files, read_json,
       voice_pick, vox_install, vox_install_btn):
     # ---------------------------------------------------------------- 1. narration
     import importlib.util as _ilu3
@@ -1291,8 +1884,10 @@ def _(LINES, WORK, build_narration, error_report, json, key_of, mo, narr_btn, na
     _key = key_of([(ln["text"], ln["voice"], ln["pause"], ln["int"]) for ln in LINES])
     _vmsg = vox_install() if vox_install_btn.value else ""
     _vox_ok = _ilu3.find_spec("voxcpm") is not None
-    narration = None
-    if narr_btn.value:
+    _old = read_json(narration_files(_eng)[0], None)
+    _cached_ok = bool(_old and _old.get("lines_key") == _key)
+    narration = _old if _cached_ok else None
+    if narr_btn.value or (fe_run_btn.value and not _cached_ok):
         mo.stop(_eng == "voxcpm" and not _vox_ok, mo.md("**Chưa cài VoxCPM2:** bấm *(Tùy chọn) Cài VoxCPM2* trước, "
                                                          "hoặc chọn lại giọng Kokoro."))
         try:
@@ -1300,10 +1895,6 @@ def _(LINES, WORK, build_narration, error_report, json, key_of, mo, narr_btn, na
                 narration = build_narration(_eng)
         except Exception:
             mo.stop(True, error_report("narration"))
-    else:
-        _old = read_json(narration_files(_eng)[0], None)
-        if _old and _old.get("lines_key") == _key:
-            narration = _old
     _ = (json, WORK)
     if narration:
         _m, _s = divmod(narration["total_s"], 60)
@@ -1562,13 +2153,29 @@ def _(CHARACTERS, Image, ImageOps, MODELS, STILLS, STILL_H, STILL_STEPS, STILL_W
 
 
 @app.cell
-def _(CHARACTERS, WORK, draw_sheets, draw_stills, error_report, free_gpu, free_zimage_btn, json, mo, redraw_btn,
-      redraw_counts, redraw_in, sheet_btn, sheet_path, shots, shutil, still_btn, still_path, thumb, time, HF_CACHE,
-      MODELS):
+def _(CHARACTERS, FRONTEND_CFG, HF_CACHE, MODELS, WORK, draw_sheets, draw_stills, error_report, fe_still_btn, free_gpu,
+      free_zimage_btn, json, mo, redraw_btn, redraw_counts, redraw_in, sheet_btn, sheet_path, shots, shutil, still_btn,
+      still_path, thumb, time):
     # ---------------------------------------------------------------- 3. start frames
     _by = {s["id"]: s for s in shots}
     _own = [s for s in shots if not s["picture"].startswith("@")]
     _msg = ""
+    if fe_still_btn.value:
+        _fp = FRONTEND_CFG["plan"]
+        _want = None if _fp["want_all_stills"] or not _fp["still_ids"] else {
+            _by[i]["still_id"] for i in _fp["still_ids"] if i in _by
+        }
+        _todo = [s for s in _own if (_want is None or s["id"] in _want) and not still_path(_by, s["id"]).exists()]
+        _sh_want = set(_fp["sheet_ids"]) if _fp["sheet_ids"] else set()
+        try:
+            _t0 = time.perf_counter()
+            with mo.status.progress_bar(total=max(1, len(_todo)), title="Đang vẽ tranh theo hàng đợi Frontend") as _bar:
+                _n = draw_stills(shots, only=_want, progress=_bar)
+                if _sh_want:
+                    _n += draw_sheets(only=_sh_want)
+            _msg = f"Đã vẽ {_n} tranh theo hàng đợi Frontend trong {time.perf_counter() - _t0:.0f} s."
+        except Exception:
+            mo.stop(True, error_report("stills_frontend"))
     if redraw_btn.value and redraw_in.value.strip():
         _raw = [x.strip() for x in redraw_in.value.replace(";", ",").split(",") if x.strip()]
         _sheets = [x.lower() for x in _raw if x.lower() in CHARACTERS]        # a character id redraws its sheet
@@ -1614,7 +2221,8 @@ def _(CHARACTERS, WORK, draw_sheets, draw_stills, error_report, free_gpu, free_z
         mo.md(f"## 3. Tranh khởi đầu\n\n{len(_have)}/{len(_own)} tranh đã có (cảnh ghi `@Lxx` dùng lại tranh của cảnh "
               "đó). Tranh của bạn đặt ở `avp_full/stills_upload/<mã cảnh>.png` sẽ được dùng thay. Xem kỹ: trống "
               "đồng không có chân, không đồ vật hiện đại, không chữ, đúng trang phục."),
-        mo.hstack([still_btn, sheet_btn, free_zimage_btn]), mo.hstack([redraw_in, redraw_btn]), mo.md(_msg),
+        mo.hstack([fe_still_btn, still_btn, sheet_btn, free_zimage_btn] if FRONTEND_CFG["active"]
+                  else [still_btn, sheet_btn, free_zimage_btn], wrap=True), mo.hstack([redraw_in, redraw_btn]), mo.md(_msg),
         mo.md("**3b. Bảng nhân vật** (chỉ cần cho chế độ video THAM CHIẾU): mỗi nhân vật một tranh toàn thân trên nền "
               "trơn; model video lấy mặt, tóc, mũ và trang phục từ đó cho mọi cảnh có nhân vật ấy. Vẽ lại một bảng: "
               f"gõ mã nhân vật ({', '.join(CHARACTERS)}) vào ô vẽ lại. Tranh của bạn: "
@@ -1658,9 +2266,9 @@ def _(dl_btn, error_report, free_gb, local_snap, mo, sh, snap, time, WORK):
 
 
 @app.cell
-def _(CACHE, CHARACTERS, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, GUIDANCE, H3_MODELS, HF_CACHE, LINES, MODELS, NEGATIVE,
-      SPEED_MODES, STORE, VIDEO_STYLE, WORK, Image, ImageOps, cv2, free_gpu, json, key_of, local_snap, np, read_json,
-      sf, sh, sheet_path, shots, snap, torch):
+def _(CACHE, CHARACTERS, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, FRONTEND_CFG, GUIDANCE, H3_MODELS, HF_CACHE, LINES, MODELS,
+      NEGATIVE, SPEED_MODES, STORE, VIDEO_STYLE, WORK, Image, ImageOps, cv2, free_gpu, json, key_of, local_snap, np,
+      read_json, sf, sh, sheet_path, shots, snap, torch):
     # ---------------------------------------------------------------- video functions
     import threading
     from concurrent.futures import ThreadPoolExecutor
@@ -1747,10 +2355,18 @@ def _(CACHE, CHARACTERS, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, GUIDANCE, H3_MODELS, H
                     for m in s["members"]]
         return [(0.0, s["need"] / 24.0, s["line"] - 1, _pic(s["picture"], s["still_id"]), s["motion"])]
 
+    def _fe_note(s):
+        """Director revision note written in the frontend for this unit or any member shot (empty string if none)."""
+        notes = FRONTEND_CFG.get("shot_notes") or {}
+        ids = [s["id"]] + [m["id"] for m in s.get("members", [])]
+        parts = [str((notes.get(i) or {}).get("note", "")).strip() for i in ids]
+        return " ".join(dict.fromkeys(p for p in parts if p))
+
     def _director_src(s):
         """What a prompt was written from: if the script, the timing or the start frame changes, it is rewritten."""
-        return key_of([(round(a, 2), round(b, 2), LINES[i]["text"], pc, mo_) for a, b, i, pc, mo_ in members_of(s)],
-                      "dir2")
+        note = _fe_note(s)
+        items = [(round(a, 2), round(b, 2), LINES[i]["text"], pc, mo_) for a, b, i, pc, mo_ in members_of(s)]
+        return key_of(items, "dir2", note) if note else key_of(items, "dir2")
 
     def _sound_hint(*idx):
         """Sound cues of the given lines, each sentence once, in order."""
@@ -1872,6 +2488,9 @@ def _(CACHE, CHARACTERS, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, GUIDANCE, H3_MODELS, H
                     "repeat the look of every character that appears (hair, headdress, clothing, colours) so that "
                     "they stay the same person. ")
             form = "VISUAL: <one paragraph per shot, 40-80 words each>\n"
+        _note = _fe_note(s)
+        if _note:
+            body += f"\nDirector revision note (follow strictly): {_note}\n"
         rules = ("The characters, animals and elements PERFORM clear, continuous, physically convincing full-body "
                  "actions that show this moment of the story (walking, turning, raising arms, striking drums, waves "
                  "rising and crashing, mountains lifting), not just hair moving or a slow drift. Give each shot one "
@@ -2295,10 +2914,10 @@ def _(CACHE, CHARACTERS, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, GUIDANCE, H3_MODELS, H
 
 
 @app.cell
-def _(CLIPS, CLIP_FPS, H3_MODELS, SPEED_MODES, UPLOAD, WORK, budget_in, clips_btn, director_cb, encode_prompts,
-      error_report, flush_writes, gpu_line, h3_fields, h3_run, json, log_event, make_clip_part, mo, parts_of,
-      read_json, redo_btn, redo_in, scene_pick, shot_parts_on_disk, shots, steps_pick, still_path, test_btn, time,
-      torch, units, video_prompt):
+def _(budget_in, CLIP_FPS, CLIPS, clips_btn, director_cb, encode_prompts, error_report, fe_clip_btn, FILM,
+      flush_writes, FRONTEND_CFG, gpu_line, h3_fields, H3_MODELS, h3_run, json, log_event, make_clip_part, mo,
+      parts_of, read_json, redo_btn, redo_in, scene_pick, shot_parts_on_disk, shots, SPEED_MODES, steps_pick,
+      still_path, test_btn, time, torch, units, UPLOAD, video_prompt, WORK):
     # ---------------------------------------------------------------- 5. clips
     _by = {s["id"]: s for s in shots}              # start frames are always looked up by shot
     _steps = steps_pick.value                      # speed-mode name
@@ -2328,8 +2947,23 @@ def _(CLIPS, CLIP_FPS, H3_MODELS, SPEED_MODES, UPLOAD, WORK, budget_in, clips_bt
                 else "Không tìm thấy mã cảnh nào trong ô vừa gõ.")
 
     _run = None
-    if test_btn.value:
-        _run = _units_of({"L08", "L45", "L49"})[:3]
+    if fe_clip_btn.value:
+        _fp = FRONTEND_CFG["plan"]
+        _dir_targets = set(_fp["director_ids"])
+        if _dir_targets and (WORK / "h3_prompts.json").exists():
+            _hp = read_json(WORK / "h3_prompts.json", {})
+            for _u in _units_of(_dir_targets):
+                _hp.pop(_u["id"], None)
+            (WORK / "h3_prompts.json").write_text(json.dumps(_hp, ensure_ascii=False, indent=1), encoding="utf-8")
+        _want_ids = set(_fp["clip_ids"]) | _dir_targets
+        if _fp["want_all_clips"]:
+            _run = [s for s in units if not _done(s)]
+        elif _want_ids:
+            _run = _units_of(_want_ids)
+        else:
+            _run = (_units_of(set(FILM["test_ids"])) or units[:3])[:3]
+    elif test_btn.value:
+        _run = (_units_of(set(FILM["test_ids"])) or units[:3])[:3]
     elif clips_btn.value:
         _run = [s for s in units if not _done(s)]
     if _run is not None:
@@ -2394,7 +3028,7 @@ def _(CLIPS, CLIP_FPS, H3_MODELS, SPEED_MODES, UPLOAD, WORK, budget_in, clips_bt
     else:
         _proj = "Chưa có số đo cho chế độ này: bấm **5a** trước."
     _vids = []
-    _show = (_prev or _units_of({"L08", "L45", "L49"}))[-3:]
+    _show = (_prev or (_units_of(set(FILM["test_ids"])) or units[:3]))[-3:]
     for _s in _show:
         _f = shot_parts_on_disk(_s, _still_file(_s), _steps)[0]
         if _f.exists():
@@ -2419,7 +3053,8 @@ def _(CLIPS, CLIP_FPS, H3_MODELS, SPEED_MODES, UPLOAD, WORK, budget_in, clips_bt
               "nhân vật và tiếng nối liền qua các lần cắt, nhưng các cảnh sau cảnh đầu do H3 tự vẽ theo mô tả). "
               "Ưng cách nào thì đổi sang *768p* và bấm **5b**; mỗi lần bấm chạy tối đa số phút đã chọn, rồi bấm "
               "lại để làm tiếp. Clip xong được lưu ngay, không mất khi ô bị dừng."),
-        mo.hstack([steps_pick, budget_in]), scene_pick, director_cb, mo.hstack([test_btn, clips_btn]),
+        mo.hstack([steps_pick, budget_in]), scene_pick, director_cb,
+        mo.hstack([fe_clip_btn, test_btn, clips_btn] if FRONTEND_CFG["active"] else [test_btn, clips_btn], wrap=True),
         mo.hstack([redo_in, redo_btn]),
         mo.md(_msg), mo.md(_proj),
         mo.md(f"Đã xong **{len(units) - len(_left)}/{len(units)}** clip ({len(shots)} cảnh). GPU: `{gpu_line()}`"),
@@ -2543,7 +3178,8 @@ def _(np):
                      7: (146.83, 0, "flute", (7.0, 11.0), 3.6)}
 
     def music_bed(section, seconds):
-        root, octave, colour, (g_lo, g_hi), drum = SECTION_MUSIC[section]
+        root, octave, colour, (g_lo, g_hi), drum = (SECTION_MUSIC.get(section)
+                                                    or SECTION_MUSIC[(section - 1) % len(SECTION_MUSIC) + 1])
         r = _rng(1000 + section)
         n = int(seconds * SR)
         out = np.zeros((n, 2), np.float32)
@@ -2680,7 +3316,7 @@ def _(np):
 
 
 @app.cell
-def _(AUDIO, HF_CACHE, LINES, MODELS, free_gpu, key_of, np, read_json, run_ffmpeg, sf, snap, torch):
+def _(AUDIO, FILM, free_gpu, HF_CACHE, key_of, LINES, MODELS, np, read_json, run_ffmpeg, sf, snap, torch):
     # ---------------------------------------------------------------- score functions (MiniMax Music 3)
     # One instrumental cue per section of the film, written from a brief of its mood. The model has no
     # "instrumental" switch and refuses empty lyrics: the documented way is lyrics made of structure tags only plus
@@ -2708,6 +3344,11 @@ def _(AUDIO, HF_CACHE, LINES, MODELS, free_gpu, key_of, np, read_json, run_ffmpe
         7: "The opening returns: the low drone and sparse monochord in the rain, now with the warm theme faintly "
            "underneath; it ends on one bronze drum hit that rings out. About 60 BPM.",
     }
+
+    if FILM["score_style"]:
+        SCORE_STYLE = FILM["score_style"]
+    if FILM["score_brief"] or not FILM["is_base"]:        # another film never borrows this film's music briefs
+        SCORE_BRIEF = dict(FILM["score_brief"])
 
     def section_spans(narration):
         tl = narration["timeline"]
@@ -3029,9 +3670,9 @@ def _(AUDIO, MUSIC_UPLOAD, SCORE, SECTION_NAMES, amb_pick, build_mix, clip_audio
 
 
 @app.cell
-def _(AI_DISCLOSURE, CLIP_FPS, CRF, FFMPEG, FONT_BOLD, FONT_SUB, FONT_TITLE, FPS, Image, ImageDraw, ImageEnhance,
-      ImageFilter, ImageFont, LINES, OUT, PUNCT, SECTION_NAMES, SOURCES, SUBTITLE, TITLE, TITLE_AFTER_LINE, VID_H,
-      VID_W, VIDEO_TITLE, cv2, json, np, read_frames, run_ffmpeg, subprocess, torch):
+def _(AI_DISCLOSURE, CLIP_FPS, CRF, cv2, FFMPEG, FILM, FONT_BOLD, FONT_SUB, FONT_TITLE, FPS, Image, ImageDraw,
+      ImageEnhance, ImageFilter, ImageFont, json, LINES, np, OUT, PUNCT, read_frames, run_ffmpeg, SECTION_NAMES,
+      SOURCES, subprocess, SUBTITLE, TITLE, TITLE_AFTER_LINE, torch, VID_H, VID_W, VIDEO_TITLE):
     # ---------------------------------------------------------------- subtitles, title, thumbnail, render functions
     import re as _re
 
@@ -3150,7 +3791,7 @@ def _(AI_DISCLOSURE, CLIP_FPS, CRF, FFMPEG, FONT_BOLD, FONT_SUB, FONT_TITLE, FPS
         a = np.asarray(im).astype(np.float32) / 255.0
         return a[..., :3] * 255.0, a[..., 3:4]
 
-    def make_thumbnail(still_file, path, line1="THE GOD WHO", line2="LOST A BRIDE"):
+    def make_thumbnail(still_file, path, line1=FILM["thumb_lines"][0], line2=FILM["thumb_lines"][1]):
         bg = Image.open(still_file).convert("RGB").resize((1280, 720), Image.LANCZOS)
         bg = ImageEnhance.Contrast(ImageEnhance.Color(bg).enhance(1.25)).enhance(1.15)
         shade = Image.new("L", (1280, 720), 0)
@@ -3318,33 +3959,44 @@ def _(AI_DISCLOSURE, CLIP_FPS, CRF, FFMPEG, FONT_BOLD, FONT_SUB, FONT_TITLE, FPS
 
     def youtube_notes(narration, path, checks_ok, disclosure_text, licence_notes=()):
         hook = " ".join(ln["text"] for ln in LINES[:3])
-        text = f"""# YouTube upload notes - A001
+        cands = FILM["title_candidates"] or (["The God Who Lost a Bride", "Why Vietnam Fights the Same Flood Every Year",
+                                               "The Flood God Who Never Gives Up"] if FILM["is_base"] else [])
+        cand_text = chr(10).join("- " + c for c in list(cands) + [VIDEO_TITLE])
+        thumb_letters = sum(c.isalpha() for c in "".join(FILM["thumb_lines"]))
+        about = FILM["logline_en"] or (
+            "The legend of Sơn Tinh, spirit of the mountain, and Thủy Tinh, lord of the waters: two gods, one "
+            "princess, an impossible bride price, and a war that the people of the Red River delta say comes back "
+            "every year." if FILM["is_base"] else "")
+        tags = FILM["tags"] or (
+            "Vietnamese legend, Son Tinh Thuy Tinh, Vietnamese mythology, Red River, Hung kings, folklore, mythology "
+            "explained, Southeast Asian myths, flood myth, Vietnam history" if FILM["is_base"] else "(write the tags)")
+        facts = FILM["fact_check"] or (
+            "dates 1108 and 1248, the temple on Mount Ba Vì, what the old text says" if FILM["is_base"]
+            else "every date, name and place in the script")
+        total_s = narration["total_s"]
+        text = f"""# YouTube upload notes - {FILM['code']}
 
     Status of the automatic checks: {"all passed" if checks_ok else "SOME FAILED - fix before uploading"}.
 
     ## Title
     Studies of large samples of YouTube videos (1of10, 2025; AIR, 2026) found titles of 30-50 characters and about
     five words doing best, question forms helping and all-capitals hurting. Candidates:
-    - The God Who Lost a Bride
-    - Why Vietnam Fights the Same Flood Every Year
-    - The Flood God Who Never Gives Up
-    - {VIDEO_TITLE}
+    {cand_text}
 
     ## Thumbnail
     Two files are made: thumbnail.jpg (with text) and thumbnail_no_text.jpg. In the same samples thumbnails with no
     text, or under 10 characters, and bright pictures did better than dark ones with a lot of text; the text version
-    here has 19 letters on a night scene. Use YouTube's own "Test & compare" with three clearly different
+    here has {thumb_letters} letters. Use YouTube's own "Test & compare" with three clearly different
     title/thumbnail variants: it picks the winner by share of watch time, and takes up to two weeks.
 
     ## Subtitles
-    Upload both tracks: final_sontinh_v2.en.srt and final_sontinh_v2.vi.srt (the Vietnamese track is an AI-written
+    Upload both tracks: {FILM['stem']}.en.srt and {FILM['stem']}.vi.srt (the Vietnamese track is an AI-written
     translation: read it once before publishing).
 
     ## Description
     {hook}
 
-    The legend of Sơn Tinh, spirit of the mountain, and Thủy Tinh, lord of the waters: two gods, one princess,
-    an impossible bride price, and a war that the people of the Red River delta say comes back every year.
+    {about}
 
     Chapters
     {chr(10).join(chapters(narration))}
@@ -3356,17 +4008,16 @@ def _(AI_DISCLOSURE, CLIP_FPS, CRF, FFMPEG, FONT_BOLD, FONT_SUB, FONT_TITLE, FPS
     {disclosure_text}
 
     ## Tags
-    Vietnamese legend, Son Tinh Thuy Tinh, Vietnamese mythology, Red River, Hung kings, folklore, mythology explained,
-    Southeast Asian myths, flood myth, Vietnam history
+    {tags}
 
     ## Upload settings to choose yourself
-    - Subtitles: upload `final_sontinh_v2.en.srt` as English and `final_sontinh_v2.vi.srt` as Vietnamese.
+    - Subtitles: upload `{FILM['stem']}.en.srt` as English and `{FILM['stem']}.vi.srt` as Vietnamese.
     - Thumbnail: `thumbnail.jpg` or `thumbnail_no_text.jpg` (1280x720), see "Thumbnail" above.
     - Altered or synthetic content: YouTube asks for this when AI content looks realistic. This video is a clearly
       stylized painting; read YouTube's current rule and decide. Saying "yes" does not limit monetization.
     - Audience ("made for kids"): your decision; it changes comments and ads.
-    - Before publishing: a person must check the facts (dates 1108 and 1248, the temple on Mount Ba Vì, what the
-      old text says) and should rewrite parts of the script in their own words.
+    - Before publishing: a person must check the facts ({facts}) and should rewrite parts of the script in
+      their own words.
     - Model licences to read before publishing: {"; ".join(licence_notes) or "all models used allow commercial use"}.
 
     ## What YouTube's monetization policy asks of an AI-made channel (Help pages read 13 Dec 2026)
@@ -3380,7 +4031,7 @@ def _(AI_DISCLOSURE, CLIP_FPS, CRF, FFMPEG, FONT_BOLD, FONT_SUB, FONT_TITLE, FPS
       from YouTube).
     - Average percentage viewed, videos of 5-15 minutes: median 30%, top quarter 41% (AIR, 21,755 videos, 2025).
     - When the graph dips, look for the cause 10-15 seconds before the dip.
-    - This film is under 8:00, so it cannot carry mid-roll ads.
+    - This film runs {int(total_s // 60)}:{int(total_s % 60):02d}; mid-roll ads need 8:00 or more.
 
     ## Vertical cuts
     - YouTube Shorts: up to 3:00, vertical; keep a Short with music that a third party could claim to 60 seconds
@@ -3394,16 +4045,17 @@ def _(AI_DISCLOSURE, CLIP_FPS, CRF, FFMPEG, FONT_BOLD, FONT_SUB, FONT_TITLE, FPS
 
 
 @app.cell
-def _(AI_DISCLOSURE, FFMPEG, FPS, LINES_VI, MODEL_LABEL, NONCOMMERCIAL, OUT, SPEED_MODES, build_cues, error_report,
-      wrap_cue, free_gpu,
-      json, loudness, make_thumbnail, mix_info, mo, narration, read_json, render, render_btn, run_ffmpeg,
-      shot_parts_on_disk, shots, steps_pick, still_path, subprocess, time, units, write_srt, youtube_notes):
+def _(AI_DISCLOSURE, build_cues, error_report, FFMPEG, FILM, FPS, free_gpu, json, LINES_VI, loudness,
+      make_thumbnail, mix_info, mo, MODEL_LABEL, narration, NONCOMMERCIAL, OUT, read_json, render, render_btn,
+      run_ffmpeg, shot_parts_on_disk, shots, SPEED_MODES, steps_pick, still_path, subprocess, time, units,
+      wrap_cue, write_srt, youtube_notes):
     # ---------------------------------------------------------------- 7. final render + checks
     mo.stop(narration is None or mix_info is None, mo.md("## 7. Dựng video cuối\n\n_Làm bước 1 và 6 trước._"))
     _by = {s["id"]: s for s in shots}
     _modes = [steps_pick.value] + [m for m in SPEED_MODES if m != steps_pick.value]
-    final = OUT / "final_sontinh_v2_clean.mp4"
-    srt = OUT / "final_sontinh_v2.en.srt"
+    final = OUT / f"{FILM['stem']}_clean.mp4"
+    srt = OUT / f"{FILM['stem']}.en.srt"
+    _thumb_shot = _by.get(FILM["thumb_shot"]) or shots[0]         # the frame the thumbnail is made from
     thumb_path = OUT / "thumbnail.jpg"
     notes = OUT / "youtube_upload.md"
     report = None
@@ -3482,8 +4134,8 @@ def _(AI_DISCLOSURE, FFMPEG, FPS, LINES_VI, MODEL_LABEL, NONCOMMERCIAL, OUT, SPE
                 _info = render(units, narration, _parts, _still, mix_info["mix"], final, _disclosure)
                 write_srt(build_cues(narration), srt)
                 write_srt(build_cues(narration, LINES_VI), srt.with_name(srt.name.replace(".en.", ".vi.")))
-                make_thumbnail(_still(_by["L08"]), thumb_path)
-                make_thumbnail(_still(_by["L08"]), thumb_path.with_name("thumbnail_no_text.jpg"), "", "")
+                make_thumbnail(_still(_thumb_shot), thumb_path)
+                make_thumbnail(_still(_thumb_shot), thumb_path.with_name("thumbnail_no_text.jpg"), "", "")
                 _rows, _loud = _checks(_info)
                 _all = all(ok for _, ok, _ in _rows)
                 youtube_notes(narration, notes, _all, _disclosure(),
@@ -3520,16 +4172,456 @@ def _(AI_DISCLOSURE, FFMPEG, FPS, LINES_VI, MODEL_LABEL, NONCOMMERCIAL, OUT, SPE
 
 
 @app.cell
-def _(AUDIO, CLIPS, OUT, STILLS, WORK, final, mo, notes, srt, thumb_path):
+def _(AUDIO, CLIPS, FFMPEG, FILM, FRONTEND_CFG, Image, OUT, SESSION, STILLS, SYNC_TARGET, UPLOAD, WORK, gpu_line, json,
+      read_json, status_push, subprocess, sync_put):
+    # ---------------------------------------------------------------- 8a. package results zip for frontend
+    import io as _fe_io
+    import re as _fe_re
+    import time as _fe_time
+    import zipfile as _fe_zf
+    from pathlib import Path as _FePath
+
+    PACKAGES = OUT / "packages"
+    _SENT = WORK / "sent_files.json"           # what earlier packages of this session already carried
+
+    def _stamp(p):
+        st = p.stat()
+        return f"{st.st_size}-{st.st_mtime_ns}"
+
+    def _build(scope, target):
+        """Write the result package into `target` (a path or a BytesIO). scope "all": everything on disk;
+        "new": only the pictures, clips and sound that no earlier package of this session carried.
+        Returns (manifest, {path: stamp} of the media files it holds)."""
+        tmp = WORK / ".fe_export_tmp"
+        tmp.mkdir(parents=True, exist_ok=True)
+        sent = read_json(_SENT, {}) if scope == "new" else {}
+        held = {}
+
+        def _fresh(p):
+            return scope != "new" or sent.get(str(p)) != _stamp(p)
+
+        def _hold(p):
+            held[str(p)] = _stamp(p)
+
+        def _newest_by_key(paths, pat):
+            found = {}
+            for p in paths:
+                m = pat.match(p.name)
+                if not m:
+                    continue
+                k = m.group(1)
+                mt = p.stat().st_mtime_ns
+                if k not in found or mt > found[k][0]:
+                    found[k] = (mt, p)
+            return {k: v[1] for k, v in sorted(found.items())}
+
+        def _img_bytes(path):
+            try:
+                buf = _fe_io.BytesIO()
+                Image.open(path).convert("RGB").save(buf, "JPEG", quality=92, optimize=True)
+                return buf.getvalue(), ".jpg"
+            except Exception:
+                return path.read_bytes(), path.suffix.lower()
+
+        def _audio_bytes(wav_path, tag):
+            m4a = tmp / f"{tag}.m4a"
+            try:
+                if not m4a.exists() or m4a.stat().st_mtime_ns < wav_path.stat().st_mtime_ns:
+                    r = subprocess.run(
+                        [FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-i", str(wav_path),
+                         "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(m4a)],
+                        capture_output=True, text=True, timeout=180,
+                    )
+                    if r.returncode != 0 or not m4a.exists():
+                        return wav_path.read_bytes(), wav_path.suffix.lower()
+                return m4a.read_bytes(), ".m4a"
+            except Exception:
+                return wav_path.read_bytes(), wav_path.suffix.lower()
+
+        manifest = {
+            "schema": "avp.molab.results.v1",
+            "exportedAt": _fe_time.strftime("%Y-%m-%dT%H:%M:%SZ", _fe_time.gmtime()),
+            "projectCode": FRONTEND_CFG.get("code", "A001"),
+            "settings": FRONTEND_CFG.get("settings") or {},
+            "scope": scope,
+            "source": FILM["source_id"],
+            "session": SESSION["id"],
+            "machine": gpu_line(),
+            "stills": {},
+            "sheets": {},
+            "clips": {},
+            "scores": {},
+            "stems": {},
+            "srt": {},
+            "thumbs": [],
+            "narration": None,
+            "narrationAudio": None,
+            "mixAudio": None,
+            "mixInfo": None,
+            "finalVideo": None,
+            "master": None,
+            "notes": None,
+            "log": None,
+            "checks": read_json(OUT / "checks.json", None),
+            "h3Prompts": read_json(WORK / "h3_prompts.json", {}),
+        }
+
+        with _fe_zf.ZipFile(target, "w", _fe_zf.ZIP_STORED) as z:
+            narr_files = [WORK / n for n in ("narration.json", "narration_voxcpm.json") if (WORK / n).exists()]
+            if narr_files:
+                nf = max(narr_files, key=lambda p: p.stat().st_mtime_ns)
+                z.writestr("narration.json", nf.read_bytes())
+                manifest["narration"] = "narration.json"
+                nd = read_json(nf, {})
+                wav = nd.get("wav")
+                wpath = None
+                if wav:
+                    cand = _FePath(wav)
+                    if cand.exists():
+                        wpath = cand
+                    elif (WORK / wav).exists():
+                        wpath = WORK / wav
+                if wpath is not None and _fresh(wpath):
+                    ab, aext = _audio_bytes(wpath, "narration")
+                    rel = f"audio/narration{aext}"
+                    z.writestr(rel, ab)
+                    manifest["narrationAudio"] = rel
+                    _hold(wpath)
+
+            mix_info = read_json(AUDIO / "mix.json", None)
+            if mix_info:
+                manifest["mixInfo"] = mix_info
+                mp = _FePath(mix_info.get("mix", ""))
+                if mp.exists() and _fresh(mp):
+                    ab, aext = _audio_bytes(mp, "mix")
+                    rel = f"audio/mix{aext}"
+                    z.writestr(rel, ab)
+                    manifest["mixAudio"] = rel
+                    _hold(mp)
+
+            # the separate tracks of the mix: the studio re-balances voice, music and effects from these
+            for sp in sorted((AUDIO / "stems").glob("*.wav")) if (AUDIO / "stems").exists() else []:
+                if _fresh(sp):
+                    ab, aext = _audio_bytes(sp, f"stem_{sp.stem}")
+                    rel = f"stems/{sp.stem}{aext}"
+                    z.writestr(rel, ab)
+                    manifest["stems"][sp.stem] = rel
+                    _hold(sp)
+
+            if (AUDIO / "score").exists():
+                sc_map = _newest_by_key(
+                    [p for p in (AUDIO / "score").glob("sec*.wav") if not p.name.endswith(".preview.wav")],
+                    _fe_re.compile(r"^sec(\d+)(?:_[a-f0-9]+)?\.wav$", _fe_re.I),
+                )
+                for sec_id, sp in sc_map.items():
+                    if not _fresh(sp):
+                        continue
+                    ab, aext = _audio_bytes(sp, f"sec{sec_id}")
+                    rel = f"score/sec{sec_id}{aext}"
+                    z.writestr(rel, ab)
+                    manifest["scores"][sec_id] = rel
+                    _hold(sp)
+
+            still_map = _newest_by_key(
+                list(STILLS.glob("*.png")),
+                _fe_re.compile(r"^(L\d+[a-f]?)(?:_[a-f0-9]+)?\.png$", _fe_re.I),
+            )
+            for up in UPLOAD.glob("*.png"):
+                m = _fe_re.match(r"^(L\d+[a-f]?)\.png$", up.name, _fe_re.I)
+                if m and not (UPLOAD / f"{up.stem}.from_package").exists():     # frames the studio sent stay at home
+                    still_map[m.group(1)[0].upper() + m.group(1)[1:]] = up
+            for sid, sp in sorted(still_map.items()):
+                if not _fresh(sp):
+                    continue
+                ib, iext = _img_bytes(sp)
+                rel = f"stills/{sid}{iext}"
+                z.writestr(rel, ib)
+                manifest["stills"][sid] = rel
+                _hold(sp)
+
+            sheet_map = _newest_by_key(
+                list(STILLS.glob("sheet_*.png")) + list(UPLOAD.glob("sheet_*.png")),
+                _fe_re.compile(r"^sheet_([a-z0-9]+)(?:_[a-f0-9]+)?\.png$", _fe_re.I),
+            )
+            for cid, sp in sorted(sheet_map.items()):
+                if not _fresh(sp):
+                    continue
+                ib, iext = _img_bytes(sp)
+                rel = f"sheets/{cid.lower()}{iext}"
+                z.writestr(rel, ib)
+                manifest["sheets"][cid.lower()] = rel
+                _hold(sp)
+
+            clip_map = _newest_by_key(
+                [p for p in CLIPS.glob("*.mp4") if not p.name.endswith(".part.mp4")],
+                _fe_re.compile(r"^((?:L|S)\d+[a-f]?(?:-\d+[a-f]?)?)_p0_.*\.mp4$", _fe_re.I),
+            )
+            h3p = manifest["h3Prompts"] or {}
+            for uid, cp in sorted(clip_map.items()):
+                if not _fresh(cp):
+                    continue
+                rel_v = f"clips/{uid}.mp4"
+                z.write(cp, rel_v)
+                entry = {"video": rel_v, "audio": None, "prompt": h3p.get(uid)}
+                cw = cp.with_suffix(".wav")
+                if cw.exists():
+                    ab, aext = _audio_bytes(cw, f"clip_{uid}")
+                    rel_a = f"clips/{uid}{aext}"
+                    z.writestr(rel_a, ab)
+                    entry["audio"] = rel_a
+                manifest["clips"][uid] = entry
+                _hold(cp)
+
+            prev = OUT / "preview_540p.mp4"
+            if prev.exists() and _fresh(prev):
+                z.write(prev, "out/preview_540p.mp4")
+                manifest["finalVideo"] = "out/preview_540p.mp4"
+                _hold(prev)
+            # the 1080p master travels only in packages written to disk (never through the download button's memory)
+            master = OUT / f"{FILM['stem']}_clean.mp4"
+            if not isinstance(target, _fe_io.BytesIO) and master.exists() and _fresh(master) \
+                    and master.stat().st_size < 1.5e9:
+                z.write(master, f"out/{master.name}")
+                manifest["master"] = f"out/{master.name}"
+                _hold(master)
+            for sp in sorted(OUT.glob("*.srt")):
+                z.write(sp, f"out/{sp.name}")
+                lang = _fe_re.search(r"\.([a-z]{2})\.srt$", sp.name)
+                manifest["srt"][lang.group(1) if lang else "xx"] = f"out/{sp.name}"
+            for tp in sorted(OUT.glob("thumbnail*.jpg")):
+                z.write(tp, f"out/{tp.name}")
+                manifest["thumbs"].append(f"out/{tp.name}")
+            if (OUT / "youtube_upload.md").exists():
+                z.write(OUT / "youtube_upload.md", "out/youtube_upload.md")
+                manifest["notes"] = "out/youtube_upload.md"
+            if (WORK / "run_log.jsonl").exists():                   # seconds really spent per picture and per clip
+                z.write(WORK / "run_log.jsonl", "run_log.jsonl")
+                manifest["log"] = "run_log.jsonl"
+
+            z.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=1).encode("utf-8"))
+        return manifest, held
+
+    def build_frontend_zip(scope="all"):
+        """The whole result package as bytes (for the download button)."""
+        buf = _fe_io.BytesIO()
+        _build(scope, buf)
+        return buf.getvalue()
+
+    def ship_results(scope="new", wait=True):
+        """Write a package of what is new to avp_full/out/packages/ and, when a sync target is set, send it there.
+        Returns (path or None, a note in Vietnamese for the page)."""
+        PACKAGES.mkdir(parents=True, exist_ok=True)
+        code = FRONTEND_CFG.get("code", "A001")
+        part = 1 + len(list(PACKAGES.glob(f"{code}_ket_qua_{SESSION['id']}_p*.zip")))
+        path = PACKAGES / f"{code}_ket_qua_{SESSION['id']}_p{part:02d}.zip"
+        _mf, held = _build(scope, path)
+        if scope == "new" and not held:
+            path.unlink(missing_ok=True)
+            return None, "_Không có tranh, clip hay âm thanh mới kể từ gói trước._"
+        if scope == "new":
+            sent = read_json(_SENT, {})
+            sent.update(held)
+            _SENT.write_text(json.dumps(sent), encoding="utf-8")
+        size = path.stat().st_size
+        res = sync_put(f"{code}/results/{path.name}", path, f"gói {path.name} ({size / 1e6:.0f} MB)", wait=wait)
+        try:
+            status_push(force=True, package={"name": path.name, "size": size, "at": _fe_time.time(),
+                                             "files": len(held), "sync": res})
+        except Exception:
+            pass
+        where = f"`avp_full/out/packages/{path.name}`"
+        if res in ("sent", "queued"):
+            note = (f"**Đã {'ghi' if res == 'sent' else 'xếp hàng ghi'} gói `{path.name}` ({size / 1e6:.0f} MB, "
+                    f"{len(held)} file mới) ra `{SYNC_TARGET}`.** Xưởng phim trên máy sẽ tự nhận.")
+        elif res:
+            note = (f"**Không ghi được ra `{SYNC_TARGET}`:** `{res}`. Gói vẫn nằm ở {where}: tải bằng nút bên dưới "
+                    "hoặc từ bảng Files.")
+        else:
+            note = (f"Gói phần mới: {where} ({size / 1e6:.0f} MB, {len(held)} file). Chưa đặt nơi đồng bộ nên hãy "
+                    "tải bằng nút bên dưới; xưởng phim trên máy tự nhận file khi nó nằm trong thư mục Downloads.")
+        return path, note
+
+    return build_frontend_zip, ship_results
+
+
+@app.cell
+def _(amb_pick, AUDIO, budget_in, build_frontend_zip, build_mix, CHARACTERS, clip_audio_files, director_cb,
+      draw_sheets, draw_stills, encode_prompts, error_report, fe_run_btn, flush_writes, FRONTEND_CFG,
+      H3_MODELS, h3_run, json, log_event, make_clip_part, make_score, mo, music_pick, narration, read_json, SCORE,
+      score_files, ship_results, shot_parts_on_disk, shots, SPEED_MODES, status_begin, status_end, steps_pick,
+      still_path, thumb, time, torch, units, video_prompt, WORK):
+    # ---------------------------------------------------------------- 7b. guided runner for frontend queue
+    mo.stop(not fe_run_btn.value, mo.md(""))
+    _fp = FRONTEND_CFG["plan"]
+    _by = {s["id"]: s for s in shots}
+    _steps = steps_pick.value
+    _is_h3 = SPEED_MODES[_steps][3] in H3_MODELS
+    _cfg = list(SPEED_MODES[_steps][:4]) + ([list(SPEED_MODES[_steps][4])] if _is_h3 else [])
+    _logs = [f"- **Giọng đọc:** đã sẵn sàng ({narration['total_s']:.1f} s, giọng `{narration['voice']}`)."]
+    _preview_stills = []
+    _preview_clips = []
+
+    def _fe_units(ids):
+        return [u for u in units if u["id"] in ids or any(m["id"] in ids for m in u.get("members", []))]
+
+    def _fe_still(s):
+        return still_path(_by, s["still_id"])
+
+    _ck = {"n": 0, "t": time.time()}
+
+    def _checkpoint():
+        """Every 6 clips or 10 minutes the finished part goes out, so a session that is cut off loses little."""
+        _ck["n"] += 1
+        if _ck["n"] >= 6 or time.time() - _ck["t"] > 600:
+            _ck.update(n=0, t=time.time())
+            try:
+                ship_results("new")
+            except Exception:
+                pass
+
+    try:
+        for _fname, _vals in (("redraws.json", _fp["redo"].get("stills") or {}),
+                              ("clip_redo.json", _fp["redo"].get("clips") or {})):
+            _cur = read_json(WORK / _fname, {})
+            _bump = {_k: int(_n) for _k, _n in _vals.items() if int(_n) > int(_cur.get(_k, 0))}
+            if _bump:
+                _cur.update(_bump)
+                (WORK / _fname).write_text(json.dumps(_cur), encoding="utf-8")
+                _logs.append(f"- **Bản làm lại:** {', '.join(f'{_k} (lần {_n + 1})' for _k, _n in sorted(_bump.items()))}.")
+        _need_sheets = set(_fp["sheet_ids"])
+        if SPEED_MODES[_steps][3] == "pika_ref":
+            _need_sheets |= set(CHARACTERS)
+        if _need_sheets:
+            _ns = draw_sheets(only=_need_sheets)
+            if _ns:
+                _logs.append(f"- **Bảng nhân vật:** đã vẽ {_ns} bảng.")
+
+        _clip_targets = set(_fp["clip_ids"]) | set(_fp["director_ids"])
+        _run_units = (
+            [u for u in units if not (_fe_still(u).exists() and all(p.exists() for p in shot_parts_on_disk(u, _fe_still(u), _steps)))]
+            if _fp["want_all_clips"] else (_fe_units(_clip_targets) if _clip_targets else [])
+        )
+        _still_targets = set()
+        for _id in _fp["still_ids"]:
+            if _id in _by:
+                _still_targets.add(_by[_id]["still_id"])
+        for _u in _run_units:
+            _still_targets.add(_u["still_id"])
+        if _fp["want_all_stills"]:
+            status_begin("still", len({s["still_id"] for s in shots}), "Vẽ tất cả tranh còn thiếu")
+            with mo.status.spinner(title="Đang vẽ tất cả tranh còn thiếu..."):
+                _nst = draw_stills(shots)
+            _logs.append(f"- **Tranh khởi đầu:** đã vẽ {_nst} tranh mới.")
+        elif _still_targets:
+            status_begin("still", len(_still_targets), "Vẽ tranh cho hàng đợi")
+            with mo.status.progress_bar(total=max(1, len(_still_targets)), title="Đang vẽ tranh cho hàng đợi Frontend") as _bar:
+                _nst = draw_stills(shots, only=_still_targets, progress=_bar)
+            _logs.append(f"- **Tranh khởi đầu:** đã vẽ {_nst} tranh mới (trên {len(_still_targets)} tranh cần dùng).")
+            for _sid in sorted(_still_targets)[:6]:
+                _sp = still_path(_by, _sid)
+                if _sp.exists():
+                    _preview_stills.append(mo.vstack([mo.image(src=thumb(_sp, 260)), mo.md(f"**{_sid}**")]))
+
+        if _fp["director_ids"] and (WORK / "h3_prompts.json").exists():
+            _hp = read_json(WORK / "h3_prompts.json", {})
+            for _u in _fe_units(set(_fp["director_ids"])):
+                _hp.pop(_u["id"], None)
+            (WORK / "h3_prompts.json").write_text(json.dumps(_hp, ensure_ascii=False, indent=1), encoding="utf-8")
+
+        if _run_units:
+            _deadline = time.time() + 60 * float(budget_in.value)
+            status_begin("clip", len(_run_units), "Tạo clip theo hàng đợi")
+            if _is_h3:
+                def _on_fe_clip(s, nf, wall, util, vram):
+                    log_event(stage="clip", shot=s["id"], part=0, frames=nf, mode=_cfg, wall_s=round(wall, 1),
+                              peak_vram_gib=round(vram, 1), gpu_util=util)
+                    _checkpoint()
+                with mo.status.progress_bar(total=len(_run_units), title="Đang tạo clip theo hàng đợi Frontend",
+                                            show_eta=True, show_rate=True) as _bar:
+                    _nc, _cnote = h3_run(_run_units, _fe_still, _steps, progress=_bar, deadline=_deadline,
+                                         on_clip=_on_fe_clip, direct=director_cb.value,
+                                         status=lambda t: _bar.update(increment=0, subtitle=t))
+                _logs.append(f"- **Clip H3:** đã tạo {_nc}/{len(_run_units)} clip mới. {_cnote}")
+            else:
+                _emb = encode_prompts([video_prompt(s) for s in _run_units])
+                _nc = 0
+                with mo.status.progress_bar(total=sum(len(s["parts"]) for s in _run_units),
+                                            title="Đang tạo clip theo hàng đợi Frontend") as _bar:
+                    for _s in _run_units:
+                        if time.time() > _deadline:
+                            break
+                        for _k in range(len(_s["parts"])):
+                            torch.cuda.reset_peak_memory_stats()
+                            _p, _wall, _util, _note = make_clip_part(_s, _k, _fe_still(_s), _steps, _emb)
+                            if _wall:
+                                _vram = torch.cuda.max_memory_allocated() / 2**30
+                                log_event(stage="clip", shot=_s["id"], part=_k, frames=_s["parts"][_k], mode=_cfg,
+                                          wall_s=round(_wall, 1), peak_vram_gib=round(_vram, 1), gpu_util=_util)
+                            _bar.update()
+                        _nc += 1
+                        _checkpoint()
+                flush_writes()
+                _logs.append(f"- **Clip:** đã xử lý {_nc}/{len(_run_units)} clip.")
+            for _u in _run_units[:4]:
+                _f = shot_parts_on_disk(_u, _fe_still(_u), _steps)[0]
+                if _f.exists():
+                    _preview_clips.append(mo.vstack([mo.md(f"**{_u['id']}**"), mo.video(src=_f.read_bytes(), controls=True, loop=True, width=360)]))
+
+        if _fp["want_mix"] or _fp["want_render"]:
+            if music_pick.value == "model":
+                with mo.status.spinner(title="Đang kiểm tra / soạn nhạc nền..."):
+                    make_score(narration)
+            _score = score_files(narration) if music_pick.value == "model" else {}
+            _clip_audio = []
+            for _u in units:
+                _w = clip_audio_files(_u, _fe_still(_u))
+                if _w is not None:
+                    _clip_audio.append((_u["start"], _u["frames"] / 24.0, _w, _u["int"]))
+            with mo.status.spinner(title="Đang trộn âm thanh..."):
+                _mi = build_mix(narration, amb_pick.value, _clip_audio, {_k: _v[0] for _k, _v in _score.items()})
+            _l = _mi["loudness"]
+            _logs.append(f"- **Trộn âm thanh:** xong ({_l['I']:.1f} LUFS, đỉnh {_l['TP']:.1f} dBTP).")
+            if _fp["want_render"]:
+                _logs.append("- **Dựng video cuối:** bấm nút **7. Dựng video cuối + kiểm tra** ở ngay trên để dựng MP4 1080p.")
+    except Exception:
+        status_end("Dừng vì lỗi ở hàng đợi", ok=False)
+        mo.stop(True, error_report("frontend_queue"))
+
+    _ = (AUDIO, SCORE)
+    _zip_name = f"{FRONTEND_CFG.get('code', 'A001')}_ket_qua_frontend.zip"
+    _ship_path, _ship_note = ship_results("new")
+    status_end("Đã chạy xong hàng đợi")
+    _dl = [mo.download(data=build_frontend_zip, filename=_zip_name, mimetype="application/zip",
+                       label=f"Tải gói đầy đủ ({_zip_name})")]
+    if _ship_path is not None:
+        _dl.insert(0, mo.download(data=lambda: _ship_path.read_bytes(), filename=_ship_path.name,
+                                  mimetype="application/zip",
+                                  label=f"⬇ Tải gói phần mới ({_ship_path.name}, {_ship_path.stat().st_size / 1e6:.0f} MB)"))
+    mo.vstack([
+        mo.md("### Đã chạy xong hàng đợi từ Frontend\n\n" + "\n".join(_logs) + "\n\n" + _ship_note),
+        mo.hstack(_dl, justify="start", wrap=True),
+        mo.hstack(_preview_stills, wrap=True) if _preview_stills else mo.md(""),
+        mo.hstack(_preview_clips, wrap=True) if _preview_clips else mo.md(""),
+    ])
+    return
+
+
+@app.cell
+def _(AUDIO, build_frontend_zip, CLIPS, FILM, FRONTEND_CFG, mo, OUT, ship_btn, ship_results, STILLS, WORK):
     # ---------------------------------------------------------------- 8. downloads
     import io as _io
     import zipfile as _zf
 
+    _final = OUT / f"{FILM['stem']}_clean.mp4"
+    _srt = OUT / f"{FILM['stem']}.en.srt"
+    _thumb_path = OUT / "thumbnail.jpg"
+    _notes = OUT / "youtube_upload.md"
+
     def _zip():
         buf = _io.BytesIO()
         with _zf.ZipFile(buf, "w", _zf.ZIP_STORED) as z:
-            for p in [srt, srt.with_name(srt.name.replace(".en.", ".vi.")), thumb_path,
-                      thumb_path.with_name("thumbnail_no_text.jpg"), notes, OUT / "checks.json"]:
+            for p in [_srt, _srt.with_name(_srt.name.replace(".en.", ".vi.")), _thumb_path,
+                      _thumb_path.with_name("thumbnail_no_text.jpg"), _notes, OUT / "checks.json"]:
                 if p.exists():
                     z.write(p, p.name)
             for p in sorted(STILLS.glob("*.png")):
@@ -3555,21 +4647,31 @@ def _(AUDIO, CLIPS, OUT, STILLS, WORK, final, mo, notes, srt, thumb_path):
                     z.write(p, f"score/{p.name}")
         return buf.getvalue()
 
-    _items = []
-    if final.exists():
-        _items.append(mo.download(data=lambda: final.read_bytes(), filename=final.name, mimetype="video/mp4",
-                                  label=f"Video cuối ({final.stat().st_size / 1e6:.0f} MB)"))
-    for _p, _m in ((srt, "text/plain"), (thumb_path, "image/jpeg"), (notes, "text/markdown")):
+    _fe_zip_name = f"{FRONTEND_CFG.get('code', 'A001')}_ket_qua_frontend.zip"
+    _items = [
+        mo.download(data=build_frontend_zip, filename=_fe_zip_name, mimetype="application/zip",
+                    label=f"Gói kết quả cho Frontend ({_fe_zip_name})"),
+    ]
+    if _final.exists():
+        _items.append(mo.download(data=lambda: _final.read_bytes(), filename=_final.name, mimetype="video/mp4",
+                                  label=f"Video cuối ({_final.stat().st_size / 1e6:.0f} MB)"))
+    for _p, _m in ((_srt, "text/plain"), (_thumb_path, "image/jpeg"), (_notes, "text/markdown")):
         if _p.exists():
             _items.append(mo.download(data=_p.read_bytes(), filename=_p.name, mimetype=_m, label=_p.name))
     for _n in ("narration.json", "narration_voxcpm.json"):         # real line timings, for the studio frontend
         if (WORK / _n).exists():
             _items.append(mo.download(data=(WORK / _n).read_bytes(), filename=_n, mimetype="application/json",
                                       label=_n))
-    _items.append(mo.download(data=_zip, filename="A001_v2_stills_logs.zip", label="Tranh + nhật ký (zip)"))
-    _items.append(mo.download(data=_zip_clips, filename="A001_v2_clips.zip", label="Tất cả clip + tiếng cảnh + nhạc + rãnh âm thanh riêng (zip)"))
-    mo.vstack([mo.md("## 8. Tải về\n\nTải video, phụ đề, ảnh bìa và ghi chú đăng YouTube về máy **trước khi tắt "
-                     "phiên** (file lớn hơn 1 GB bị xóa khi phiên kết thúc)."),
+    _items.append(mo.download(data=_zip, filename=f"{FILM['code']}_v2_stills_logs.zip", label="Tranh + nhật ký (zip)"))
+    _items.append(mo.download(data=_zip_clips, filename=f"{FILM['code']}_v2_clips.zip", label="Tất cả clip + tiếng cảnh + nhạc + rãnh âm thanh riêng (zip)"))
+    _ship_note = ""
+    if ship_btn.value:
+        _sp, _ship_note = ship_results("new")
+    mo.vstack([mo.md("## 8. Tải về\n\n**Gói kết quả** chứa tranh, clip, giọng đọc, nhạc, rãnh âm thanh riêng, bản trộn, "
+                     "phụ đề, ảnh bìa, bảng kiểm tra và nhật ký thời gian chạy. Xưởng phim trên máy tự nhận gói này khi "
+                     "nó rơi vào thư mục Downloads hoặc nơi đồng bộ, rồi xếp vào đúng thư mục của phim. Tải video gốc "
+                     "và phụ đề về máy **trước khi tắt phiên**: file do notebook ghi ra bị xóa khi phiên kết thúc."),
+               mo.hstack([ship_btn, mo.md(_ship_note)], justify="start"),
                mo.hstack(_items, wrap=True)])
     return
 
