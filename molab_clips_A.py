@@ -1952,6 +1952,10 @@ def _(deps_missing_after, error_report, mo, torch_pair_fix):
         from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
         if _ilu2.find_spec("kokoro") is None:
             import kokoro  # noqa: F401  (lets marimo offer to install it)
+        if _ilu2.find_spec("peft") is None:
+            # the 6-step adapter of Pika H3 Flex loads through peft; diffusers imports it only at that moment, which
+            # on molab was after the narration, the frames and the director had already run
+            import peft  # noqa: F401  (lets marimo offer to install it)
     except ModuleNotFoundError:
         raise
     except Exception:
