@@ -1662,7 +1662,12 @@ def _(CACHE, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, GUIDANCE, H3_H, H3_MODELS, H3_W, H
                 for k, s in enumerate(need_dir):
                     if status:
                         status(f"Đạo diễn viết kịch bản cảnh {s['id']} ({k + 1}/{len(need_dir)})...")
-                    raw = _direct(enc, s, still_file_of(s))
+                    try:
+                        raw = _direct(enc, s, still_file_of(s))
+                    except Exception as e:            # e.g. the encoder was loaded without its generation head
+                        raw = f"(director failed: {type(e).__name__}: {e})"
+                        STORE["h3_note"] = ("Đạo diễn AI không chạy được trên bộ mã hóa này, dùng prompt mẫu. "
+                                            + STORE.get("h3_note", ""))
                     p = parse_director(raw)
                     n_dir += 1
                     n_bad += p is None
