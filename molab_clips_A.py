@@ -4,7 +4,9 @@
 #     "marimo",
 #     "numpy",
 #     "torch",
+#     "soundfile",
 #     "pillow",
+#     "opencv-python-headless",
 #     "imageio-ffmpeg",
 #     "diffusers>=0.36",
 #     "transformers",
@@ -12,24 +14,33 @@
 #     "safetensors",
 #     "huggingface_hub",
 #     "ftfy",
-#     "peft",
+#     "kokoro>=0.9.4",
+#     "font-source-serif-pro",
+#     "font-source-sans-pro",
 # ]
 # ///
 #
-# molab_clips_A.py - A001 "Sơn Tinh and Thủy Tinh": image-to-video quality test (3 hero shots), molab, attended.
+# molab_clips_A.py - A001 "Sơn Tinh and Thủy Tinh", FULL EPISODE with real motion in every shot, made on molab.
 #
-# HOW TO RUN: open on molab from its GitHub URL, turn on the GPU (notebook specs -> RTX Pro 6000), then press the
-# buttons from top to bottom and stay at the computer (molab does not allow unattended jobs).
-# STATUS: written 2026-12-13 and checked on the laptop for syntax and marimo structure only. It has NEVER run on a
-# GPU: neither video model has produced a clip in this project yet. Times, memory and quality are all unmeasured.
-# Models (licences read from the Hugging Face model cards on 2026-12-13, all Apache-2.0, commercial use allowed):
-#   Z-Image-Turbo (start frames), Wan2.2-TI2V-5B (step 1), Wan2.2-I2V-A14B (+ optional Lightning 4-step LoRA, step 2).
+# One notebook, run on molab with the GPU on, button by button, with someone at the computer (molab does not
+# allow unattended jobs):
+#   1 narration (Kokoro, directed per line)  2 shot plan  3 start frames (Z-Image)  4 video model download
+#   5 one image-to-video clip per shot (Wan2.2-TI2V-5B, resumable)  6 music, ambience, effects, mix to -14 LUFS
+#   7 final 1080p MP4 + English SRT + thumbnail + YouTube upload notes + automatic checks  8 downloads
+#
+# STATUS: rewritten 2026-12-13 from the 3-shot test version. Checked on the laptop for syntax and marimo structure
+# only; it has NEVER run on a GPU. Clip time per shot, memory and the quality of Wan2.2 on this painted style are
+# all unmeasured: step 5 measures them on the first clips and shows the projected total before the long run.
+# Script: episodes/A001_son_tinh_thuy_tinh/script_v2.md (directed rewrite). AI-written draft, not fact-checked.
+# Models (licences read from the Hugging Face model cards, all Apache-2.0, commercial use allowed):
+#   Kokoro-82M (voice), Z-Image-Turbo (start frames), Wan2.2-TI2V-5B (motion).
+# Music, ambience and effects are synthesised in this notebook (numpy), or taken from files you upload.
 # Rules kept: plain Python in marimo cells; no servers, ports, tunnels, SSH, ComfyUI, daemons or scheduling.
 
 import marimo
 
 __generated_with = "0.26.1"
-app = marimo.App(width="medium")
+app = marimo.App(width="medium", app_title="A001 full episode")
 
 
 @app.cell
@@ -42,17 +53,22 @@ def _():
 def _(mo):
     mo.md(
         """
-        # A001 - Thử chuyển động thật (image-to-video), 3 cảnh cao trào
+        # A001 - Sơn Tinh và Thủy Tinh: cả tập, mọi cảnh đều chuyển động thật
 
-        Mục đích: xem model video có giữ được nét tranh mực nước khi cho cảnh chuyển động không, và mất bao lâu
-        mỗi đoạn, **trước khi** làm cả tập. Phải ngồi trước máy trong lúc chạy.
+        Bấm từng nút **từ trên xuống**, đợi ô đó xong rồi mới bấm nút sau, và ngồi trước máy trong lúc chạy.
 
-        1. **Kiểm tra môi trường**: chụp màn hình bảng này gửi lại (RAM thật, đĩa thật quyết định bước 3 có chạy được không).
-        2. **Vẽ 3 khung hình đầu** (Z-Image, tải khoảng 33 GB), hoặc tải ảnh của bạn lên thư mục `avp_clips/stills_upload/`.
-        3. **Model nhẹ 5B** (tải 34,2 GB): tạo 3 đoạn 5 giây. Xem và đánh giá.
-        4. **Model lớn 14B** (tải thêm khoảng 115 GB, chia 3 nút): chỉ làm nếu bước 3 cho thấy cần chất lượng cao hơn.
+        1. **Giọng đọc** (vài phút): nghe thử. Mọi bước sau dựa vào thời lượng giọng đọc.
+        2. **Kế hoạch cảnh**: bảng tất cả cảnh, độ dài, số clip cần tạo.
+        3. **Tranh khởi đầu** (Z-Image, khoảng 10–20 phút): xem lưới tranh, gõ mã cảnh cần vẽ lại.
+        4. **Tải model video 5B** (34 GB).
+        5. **Clip**: bấm *Thử 3 clip* trước để đo thời gian, rồi *Tạo tất cả clip còn thiếu*. Đây là bước dài nhất
+           (nhiều giờ); có thể chạy nhiều lần, clip đã xong được giữ lại.
+        6. **Âm thanh**: nhạc, tiếng mưa/sông, hiệu ứng, trộn với giọng đọc về −14 LUFS.
+        7. **Dựng video cuối** + phụ đề + ảnh bìa + ghi chú đăng YouTube + bảng kiểm tra tự động.
+        8. **Tải về**.
 
-        Lỗi ở ô nào: chép nguyên khối **COPY THIS BACK** gửi lại.
+        Lỗi ở ô nào: chép nguyên khối **COPY THIS BACK** gửi lại. Hết phiên molab: file lớn hơn 1 GB và model bị
+        xóa, nên tải video về ngay khi dựng xong.
         """
     )
     return
@@ -64,27 +80,54 @@ def _():
     import os
     from pathlib import Path
 
-    WORK = Path(os.environ.get("AVP_CLIPS_WORK", Path.cwd() / "avp_clips")).resolve()
+    WORK = Path(os.environ.get("AVP_FULL_WORK", Path.cwd() / "avp_full")).resolve()
     HF_CACHE = WORK / "hf_cache"
+    CACHE = WORK / "cache"                 # tts sentences
     STILLS = WORK / "stills"
-    UPLOAD = WORK / "stills_upload"       # put <shot id>.png here to use your own start frame
+    UPLOAD = WORK / "stills_upload"        # put <shot id>.png here to use your own start frame
     CLIPS = WORK / "clips"
-    for _p in (WORK, HF_CACHE, STILLS, UPLOAD, CLIPS):
+    AUDIO = WORK / "audio"
+    MUSIC_UPLOAD = WORK / "music_upload"   # optional: your own music (see step 6)
+    OUT = WORK / "out"
+    for _p in (WORK, HF_CACHE, CACHE, STILLS, UPLOAD, CLIPS, AUDIO, MUSIC_UPLOAD, OUT):
         _p.mkdir(parents=True, exist_ok=True)
     os.environ["USE_HUB_KERNELS"] = "NO"
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
-    MODELS = {   # pinned revisions; sizes measured from the Hub file list on 2026-12-13
+    MODELS = {   # pinned revisions
+        "kokoro": ("hexgrad/Kokoro-82M", "f3ff3571791e39611d31c381e3a41a3af07b4987"),
         "zimage": ("Tongyi-MAI/Z-Image-Turbo", "f332072aa78be7aecdf3ee76d5c247082da564a6"),
         "wan5b": ("Wan-AI/Wan2.2-TI2V-5B-Diffusers", "b8fff7315c768468a5333511427288870b2e9635"),
-        "wan14b": ("Wan-AI/Wan2.2-I2V-A14B-Diffusers", "596658fd9ca6b7b71d5057529bbf319ecbc61d74"),
-        "lightning": ("lightx2v/Wan2.2-Lightning", "18bccf8884ec0a078eed79785eb4ef13ea16ce1e"),
     }
-    LIGHTNING_DIR = "Wan2.2-I2V-A14B-4steps-lora-rank64-Seko-V1"
-    # The 5B and 14B repos ship byte-identical text encoder and tokenizer files (same SHA-256 on the Hub,
-    # checked 2026-12-13), so the encoder is downloaded once, from the 5B repo, and used for both.
 
-    STILL_W, STILL_H, STILL_STEPS = 1536, 864, 8
+    # pictures
+    STILL_W, STILL_H, STILL_STEPS = 1536, 864, 9
+    # video model: Wan2.2-TI2V-5B, 1280x704, 24 fps, frame counts of the form 4k+1, at most 121 (5.04 s)
+    CLIP_W, CLIP_H, CLIP_FPS, CLIP_MAX = 1280, 704, 24, 121
+    FRAME_BUCKETS = (49, 73, 97, 121)
+    GUIDANCE = 5.0
+    # final video
+    VID_W, VID_H, FPS, CRF = 1920, 1080, 24, 17
+    XFADE_S = 0.4                           # soft dissolve on calm lines; hard cuts elsewhere
+
+    # voice
+    VOICE, VOICE_LANG = "bm_george", "b"
+    SPEED = {"low": 0.88, "even": 0.95, "lift": 1.02, "punch": 0.92, "staccato": 0.90}
+    GAIN_DB = {1: -1.5, 2: -1.0, 3: 0.0, 4: 0.5, 5: 1.0}      # intensity -> small level change before mixing
+    LEAD_IN_S, TAIL_S, PUNCH_PRE_S = 2.6, 3.2, 0.25
+    LEXICON = [("Thủy Tinh", "Twee Ting"), ("Sơn Tinh", "Sun Ting"), ("Mỵ Nương", "Mee Nung"),
+               ("Tản Viên Sơn Thánh", "Tahn Vee-en Sun Tine"), ("Tản Viên", "Tahn Vee-en"), ("Hùng", "Hoong"),
+               ("Phong Châu", "Fong Chow"), ("Lĩnh Nam chích quái", "Ling Nahm chick kwai"), ("Trần", "Chun"),
+               ("Ba Vì", "Bah Vee"), ("1108", "eleven oh eight"), ("1248", "twelve forty-eight")]
+
+    TITLE = "Sơn Tinh and Thủy Tinh"
+    SUBTITLE = "The God Who Lost a Bride"
+    VIDEO_TITLE = "Sơn Tinh and Thủy Tinh: The God Who Lost a Bride (Vietnamese Legend)"
+    AI_DISCLOSURE = ("The illustrations and their animation (Z-Image-Turbo, Wan2.2) and the narration voice (Kokoro) "
+                     "were generated with AI tools. Music and sound effects were synthesised in code. The script is "
+                     "an AI-assisted retelling of a Vietnamese legend.")
+    SOURCES = ["Lĩnh Nam chích quái (medieval collection of Vietnamese tales)",
+               "Đại Việt sử ký toàn thư (Vietnamese chronicle; dike-building entries for 1108 and 1248)"]
 
     STYLE = ("Traditional ink-wash and gouache illustration, muted earth palette with indigo accents and small "
              "vermilion accents on cloth and ornaments only, fine brush linework, flat layered perspective, soft paper "
@@ -92,63 +135,416 @@ def _():
              "skies are slate-blue, indigo and forest-green. Roofs are brown thatch. Hand-painted and stylized, not "
              "photorealistic. The picture contains no text, no letters, no calligraphy, no seal stamps, no signature, "
              "no watermark, no border, no frame and no modern objects.")
-    _WATER = ("the water is painted as broad soft washes of brown and grey with low rounded swells and fine spray, "
-              "no curled wave crests, no foam claws")
-    _COSTUME = ("Costume of the Lạc Việt of Bronze Age northern Vietnam: bare chest, loincloth or simple wrapped cloth, "
-                "tall feathered headdress, bronze arm rings. No Chinese imperial dress, no dragon robes, no crowns, "
-                "no scholar hats, no wide-sleeved silk robes")
-
-    # id, still seed, still prompt (same wording as episode_full.json), what moves, short scene for the video prompt
-    TEST_SHOTS = [
-        ("S27", 4001,
-         "the water spirit (a lean, restless young man with long loose black hair that flows like water, bare-chested "
-         "with pale skin, a wrapped waist cloth in indigo and blue-green with a wave-pattern hem, a headband of white "
-         "egret feathers, bronze arm rings, sharp eyes; mist, rain or river spray around him), standing on a rock in "
-         "the middle of a river with both arms raised to the sky, black clouds spiralling above him, lightning inside "
-         f"the clouds, the river beginning to rise around the rock, {_WATER}. {_COSTUME}",
-         "Storm clouds spiral slowly above him, lightning flickers inside the clouds, the wind whips his long hair and "
-         "waist cloth, the river swells and rises around the rock, rain begins to fall.",
-         "A water spirit stands on a rock in a river with both arms raised to a dark sky."),
-        ("S29", 4201,
-         "Flood water bursting over a riverbank and rushing across flat rice fields, rank after rank of low brown swells "
-         f"advancing like an army, {_WATER}, bamboo bending, a thatched stilt house in their path",
-         "The brown flood water surges forward across the rice fields in rolling ranks, spray lifts in the wind, the "
-         "bamboo bends and shakes, the water reaches the stilts of the house.",
-         "A flood rushes across flat rice fields toward a thatched stilt house."),
-        ("S32", 4501,
-         "the mountain spirit (a tall, calm young man with a square jaw, long black hair tied in a topknot under a "
-         "headdress of tall brown feathers, bare-chested with tanned skin, a wrapped waist cloth in ochre and earth "
-         "brown, a moss-green shoulder cloth, bronze arm rings, bare feet; rock, soil or forest behind him), standing "
-         "on the summit of a mountain with both hands lifting upward, the rock and forest of the mountain visibly "
-         f"rising under his feet in layered slabs, flood water far below. {_COSTUME}",
-         "The mountain slowly rises in layered slabs beneath him, dust and small stones fall from the rock, his "
-         "shoulder cloth and feathers move in the wind, the flood water far below churns; he stays calm and steady.",
-         "A mountain spirit on a summit lifts his hands as the mountain rises beneath him."),
-    ]
-    # Appended to every video prompt: keep the painting a painting.
     VIDEO_STYLE = ("The whole frame stays a hand-painted traditional ink-wash and gouache illustration with visible "
-                   "brush texture and flat layered colour; the camera is almost static; smooth, natural, continuous "
-                   "motion; faces and hands keep their shape.")
-    # NOTE: the model card's default negative prompt contains "style, works, paintings" (Chinese), which would push
-    # the video away from a painted look, so it is not used.
+                   "brush texture and flat layered colour; slow gentle camera; smooth, natural, continuous motion; "
+                   "faces, hands and animals keep their shape.")
+    # The Wan model card's default negative prompt contains "style, works, paintings", which would push the video
+    # away from a painted look, so it is not used.
     NEGATIVE = ("static frozen image, morphing, warping, melting shapes, distorted face, deformed hands, extra fingers, "
                 "extra limbs, flickering, sudden cuts, text, subtitles, letters, watermark, logo, photorealistic, "
                 "live-action footage, 3D render, CGI, glossy, oversaturated, overexposed, blurry, low quality, "
                 "jpeg artifacts")
+    return (AI_DISCLOSURE, AUDIO, CACHE, CLIPS, CLIP_FPS, CLIP_H, CLIP_MAX, CLIP_W, CRF, FPS, FRAME_BUCKETS,
+            GAIN_DB, GUIDANCE, HF_CACHE, LEAD_IN_S, LEXICON, MODELS, MUSIC_UPLOAD, NEGATIVE, OUT, PUNCH_PRE_S,
+            SOURCES, SPEED, STILLS, STILL_H, STILL_STEPS, STILL_W, STYLE, SUBTITLE, TAIL_S, TITLE, UPLOAD, VID_H,
+            VID_W, VIDEO_STYLE, VIDEO_TITLE, VOICE, VOICE_LANG, WORK, XFADE_S, os)
 
-    VIDEO_MODES = {   # model -> (width, height, frames, fps, steps, guidance)
-        "5B 720p (mặc định)": ("wan5b", 1280, 704, 121, 24, 50, 5.0),
-        "14B 720p, Lightning 4 bước (nhanh)": ("wan14b", 1280, 720, 81, 16, 4, 1.0),
-        "14B 480p, Lightning 4 bước (dự phòng nếu 720p hết VRAM)": ("wan14b", 832, 480, 81, 16, 4, 1.0),
-        "14B 720p, 40 bước đầy đủ (rất chậm, chỉ thử 1 cảnh)": ("wan14b", 1280, 720, 81, 16, 40, 3.5),
-    }
-    return (CLIPS, HF_CACHE, LIGHTNING_DIR, MODELS, NEGATIVE, STILLS, STILL_H, STILL_STEPS, STILL_W, STYLE,
-            TEST_SHOTS, UPLOAD, VIDEO_MODES, VIDEO_STYLE, WORK, os)
+
+@app.cell
+def _():
+    # ---------------------------------------------------------------- the script (v2), one entry per spoken line
+    # Each line: section, text, voice (speed), pause after (s), intensity 1-5, shots, sound effects.
+    # shots = None: the picture of the previous line stays (a held shot).
+    # shots = list of (phrase where the cut happens or None, picture, motion). picture "@L01" reuses that start frame.
+    ST = ("the mountain spirit (a tall, calm young man with a square jaw, long black hair tied in a topknot under a "
+          "headdress of tall brown feathers, bare-chested with tanned skin, a wrapped waist cloth in ochre and earth "
+          "brown, a moss-green shoulder cloth, bronze arm rings, bare feet)")
+    TT = ("the water spirit (a lean, restless young man with long loose black hair that flows like water, "
+          "bare-chested with pale skin, a wrapped waist cloth in indigo and blue-green with a wave-pattern hem, a "
+          "headband of white egret feathers, bronze arm rings, sharp eyes)")
+    KING = ("the Hùng king (an elderly ruler with a thin white beard, bare-chested, wearing a large crown of tall white "
+            "feathers, a simple dark-red cloth wrapped around his waist and bronze arm rings, sitting cross-legged on a "
+            "low wooden platform covered with a woven mat, not a throne)")
+    PR = ("the princess, shown strictly as a flat dark shadow silhouette, never in detail: a fully clothed young woman "
+          "in a long high-collared wrapped dress that covers her shoulders and arms, hair pinned up with a feather")
+    PPL = ("Costume of the Lạc Việt of Bronze Age northern Vietnam: bare chest, loincloth or simple wrapped cloth, tall "
+           "feathered headdress, bronze arm rings. No Chinese imperial dress, no dragon robes, no crowns, no scholar "
+           "hats, no wide-sleeved silk robes")
+    BLD = "every building is a timber stilt house with a curved saddle-shaped brown thatched roof"
+    WATER = ("the water is painted as broad soft washes of brown and grey with low rounded swells and fine spray, no "
+             "curled wave crests, no foam claws")
+    DRUM = ("a Đông Sơn bronze drum: a wide, squat, waisted bronze kettle drum standing directly on the ground with no "
+            "legs, its flat top engraved with a many-pointed star in rings of flying birds")
+    LAMP = "a small open clay oil-lamp dish with one flame"
+    BOOK = ("a hand-stitched book of thin brown paper with soft paper covers, its pages showing only faint grey brush "
+            "marks")
+
+    RAIN_NIGHT = (f"Night over the wide Red River delta in heavy rain, a broad river swollen with brown water under a dark "
+                  f"indigo sky, the dim shapes of stilt houses along a long earthen dike, rain streaking across the "
+                  f"whole frame, {WATER}")
+    DIKE_DRUM = (f"At night on top of an earthen dike in the rain, a few villagers beating {DRUM} with wooden mallets, "
+                 f"lit by one flaming torch, their faces half in shadow. {PPL}")
+    TT_BACK = (f"{TT} seen from behind, standing at the edge of a rising river in heavy slanting rain, looking toward a "
+               f"distant mountain with three peaks half hidden in cloud, {WATER}")
+    TANVIEN = ("Mount Tản Viên, a tall mountain with three peaks rising above a sea of cloud, forested slopes in "
+               "slate-blue and forest-green, first light behind it")
+    ELEPHANT = ("A great grey elephant standing in profile in a grassy clearing, its mouth bristling with nine long "
+                "curved ivory tusks fanning outward, forest behind")
+    TRAYS = ("Rows of round woven bamboo trays piled with white sticky rice beside stacks of square green rice cakes "
+             "wrapped in leaves, laid out on woven mats")
+    EARTH_UP = (f"The land rising: forested hills and slabs of rock lifting upward out of brown flood water, soil and "
+                f"stones pouring from their edges, {WATER}")
+    VILLAGERS = (f"Villagers on a muddy slope in the rain weaving tall bamboo fences and beating {DRUM}, the mountain "
+                 f"behind them. {PPL}")
+
+    def L(sec, text, voice, pause, inten, shots, sfx=()):
+        return {"sec": sec, "text": text, "voice": voice, "pause": pause, "int": inten, "shots": shots,
+                "sfx": tuple(sfx)}
+
+    LINES = [
+        # 1. cold open
+        L(1, "Picture the Red River delta in the seventh month of the lunar year.", "low", 0.6, 2,
+          [(None, RAIN_NIGHT, "Rain falls steadily across the frame, the brown river flows and swells slowly, the "
+                              "clouds drift, faint ripples spread on the water.")], ["drums_distant", "thunder_distant"]),
+        L(1, "The rain has been falling for days.", "low", 0.5, 2,
+          [(None, "Close view of heavy rain pouring off the edge of a brown thatched roof, water streaming in strings "
+                  "from the thatch into a puddle below",
+            "Rain streams off the thatch in strings, drops splash into the puddle, the thatch drips.")]),
+        L(1, "The river is the colour of rust, and it is still rising.", "low", 0.9, 3,
+          [(None, f"Rust-brown flood water pressing high against the slope of a long earthen dike at dusk, swirling "
+                  f"eddies, a line of wooden stakes half under water, {WATER}",
+            "The brown water rises slowly up the dike slope, eddies swirl, the stakes sink deeper.")]),
+        L(1, "On the dike, in the dark, people are beating drums.", "even", 0.5, 3,
+          [(None, DIKE_DRUM, "The villagers swing their mallets and strike the drum, the torch flame flickers and leans "
+                             "in the wind, rain falls through the torchlight.")], ["bronze_drum"]),
+        L(1, "Not to call anyone.", "punch", 0.3, 3, None),
+        L(1, "To warn someone.", "punch", 1.0, 4,
+          [(None, f"Low close view of the flat star-patterned top of {DRUM}, struck by a wooden mallet at night, rain "
+                  f"drops on the bronze, torchlight",
+            "The mallet strikes the drum face, the bronze shivers, rain drops jump off the surface, the torchlight "
+            "flickers.")], ["bronze_drum"]),
+        L(1, "Every child in Vietnam knows who is coming up that river.", "lift", 0.4, 4,
+          [(None, f"Dark flood water stretching away into a rainy night, the huge faint shape of a man made of rain and "
+                  f"mist rising far away over the river, barely visible, {WATER}",
+            "The misty shape slowly gathers and grows in the rain, the dark water flows toward the viewer.")]),
+        L(1, "His name is Thủy Tinh, lord of the waters.", "even", 0.7, 4,
+          [(None, f"{TT}, standing on a rock in the middle of a river with both arms raised to the sky, black clouds "
+                  f"spiralling above him, lightning inside the clouds, the river rising around the rock, {WATER}. {PPL}",
+            "Storm clouds spiral slowly above him, lightning flickers inside the clouds, the wind whips his long hair "
+            "and waist cloth, the river swells around the rock, rain falls.")], ["thunder_close"]),
+        L(1, "He has not come for the rice, or the houses.", "low", 0.4, 3,
+          [(None, f"Flooded rice fields at dawn, only the tips of green rice showing above brown water, half-drowned "
+                  f"stilt houses in the distance, {BLD}, {WATER}",
+            "Brown water flows slowly over the fields, the rice tips sway, rain dimples the surface.")]),
+        L(1, "He has come back for a bride he lost in the age of the Hùng kings.", "low", 1.0, 4,
+          [(None, "An empty wooden palace gate with a thatched roof and a timber palisade at grey dawn, mist on the "
+                  "ground, the open gate leading to an empty path",
+            "Mist drifts slowly through the open gate, a few leaves blow across the path, the light grows faintly.")]),
+        L(1, "This is the story of how he lost her,", "even", 0.4, 3,
+          [(None, f"{PR}, behind a woven bamboo screen, warm amber light from {LAMP} glowing behind her",
+            "The lamp light flickers softly behind the screen, the silhouette slowly turns her head away.")]),
+        L(1, "why he keeps coming back,", "even", 0.4, 3,
+          [(None, TT_BACK, "Rain sweeps across, his hair and waist cloth move in the wind, the river creeps up around "
+                           "his feet.")]),
+        L(1, "and why, every single year, the people on that dike choose the mountain.", "low", 3.6, 4,
+          [(None, TANVIEN, "Clouds roll slowly around the three peaks, light grows on the slopes, mist drifts.")],
+          ["swell_title"]),
+        # 2. the test
+        L(2, "The story begins at Phong Châu, at the court of the eighteenth Hùng king.", "even", 0.5, 2,
+          [(None, f"Wide morning view of a royal hall of the ancient Văn Lang kingdom: a large timber stilt house with "
+                  f"a tall curved saddle-shaped brown thatched roof, two of {DRUM} beside the steps, attendants with "
+                  f"feathered headdresses, hills and rice fields behind. {PPL}",
+            "Morning mist drifts past the hall, the attendants' feathers move in the breeze, smoke rises from a "
+            "cooking fire, birds cross the sky.")]),
+        L(2, "He had a daughter named Mỵ Nương, and he wanted a husband worthy of her.", "even", 0.8, 2,
+          [(None, f"{PR}, behind a woven bamboo screen in a quiet timber room, warm amber light from {LAMP} behind "
+                  f"her, a clay pot with an orchid in the foreground",
+            "The lamp light flickers, the silhouette lowers her head gently, the orchid leaves stir.")]),
+        L(2, "Then, on the same day, two strangers walked into his hall.", "lift", 0.9, 3,
+          [(None, "Two tall bare-chested figures with feathered headdresses seen backlit in the wide doorway of a "
+                  "timber hall, bright morning light behind them, the inside of the hall dim, their long shadows on "
+                  "the wooden floor, one in earth-brown cloth and one in blue-green cloth",
+            "The two figures step slowly forward into the hall, their long shadows stretch across the floor, dust "
+            "floats in the light.")], ["swell_short"]),
+        L(2, "The first came from the mountains: Sơn Tinh, spirit of Mount Tản Viên.", "even", 0.5, 3,
+          [(None, f"{ST}, standing on a rocky ledge, a forested mountain with three peaks rising above the mist "
+                  f"behind him, full figure seen from a middle distance. {PPL}",
+            "His feathered headdress and shoulder cloth move in the wind, clouds drift behind the peaks, he slowly "
+            "lifts his chin.")]),
+        L(2, "He raised his hand to the east, and sandbanks rose out of the river.", "lift", 0.3, 4,
+          [(None, f"Long curved sandbanks rising out of a wide river, golden-brown sand lifting through the water, "
+                  f"water pouring off them, birds scattering into the sky, {WATER}",
+            "The sandbanks rise up out of the river, water pours off their sides, the birds scatter.")],
+          ["rumble"]),
+        L(2, "He raised it to the west, and hills climbed out of the plain.", "lift", 0.8, 4,
+          [(None, "Green hills climbing up out of a flat plain in layered terraces, the earth cracking and lifting, "
+                  "trees tilting, a tiny figure with one raised arm standing on a hilltop",
+            "The hills swell upward out of the plain, soil and small stones slide down their sides, the trees sway.")]),
+        L(2, "The second came from the sea: Thủy Tinh.", "even", 0.4, 3,
+          [(None, f"{TT}, rising from a grey sea in mist and spray, swells around his waist, wide sea behind, {WATER}",
+            "Spray and mist swirl around him, the sea swells, his hair streams like water as he rises.")]),
+        L(2, "He called the wind, and the wind came.", "lift", 0.2, 4,
+          [(None, "A grove of tall bamboo bending hard in a violent wind under a grey sky, leaves torn off and flying",
+            "The bamboo bends and whips in the wind, leaves fly across the frame.")], ["wind_rain"]),
+        L(2, "He called the rain, and the sky opened.", "lift", 1.0, 4,
+          [(None, "Sheets of rain sweeping across a wide river valley from a black sky, hills fading behind curtains "
+                  "of rain",
+            "Curtains of rain sweep across the valley, the black clouds churn, the river surface hisses.")],
+          ["thunder_rain"]),
+        L(2, "Two gods. One princess.", "punch", 0.8, 3,
+          [(None, f"{KING}, alone and small in a dim timber hall, looking down, {DRUM} beside him",
+            "A lamp flame flickers, the king slowly lowers his head, shadows shift on the walls.")]),
+        L(2, "And a king who could not afford to offend either of them.", "low", 0.9, 3,
+          [(None, f"Close view of the face of {KING}, lit by {LAMP}, worried eyes, one hand on his beard",
+            "The lamp flickers, his eyes move from side to side, he slowly strokes his beard.")]),
+        L(2, "So he did what kings do. He set a test.", "even", 0.8, 3,
+          [(None, f"{KING}, raising one open hand as he speaks, attendants kneeling before him in the timber hall. {PPL}",
+            "The king raises his hand slowly, the attendants bow their heads, the lamp light flickers.")]),
+        L(2, "Bring me, he said, a hundred trays of sticky rice and a hundred square rice cakes,", "even", 0.3, 3,
+          [(None, TRAYS, "Steam rises gently from the sticky rice, the camera drifts slowly along the rows.")]),
+        L(2, "an elephant with nine tusks,", "even", 0.2, 4,
+          [(None, ELEPHANT, "The elephant swings its trunk and flaps its ears, the grass sways, it shifts its weight.")]),
+        L(2, "a rooster with nine spurs,", "even", 0.2, 4,
+          [(None, "A proud rooster standing on a rock, red comb, dark green and copper feathers, its strong yellow legs "
+                  "clearly visible with several sharp spurs on each leg",
+            "The rooster turns its head and ruffles its feathers, the tail feathers sway in the wind.")]),
+        L(2, "and a horse with a nine-tufted crimson mane.", "even", 0.6, 4,
+          [(None, "Head, neck and chest of a pale grey horse in three-quarter view on a grassy hill, its long mane "
+                  "divided into nine separate crimson-red tufts, the lower body hidden by tall grass",
+            "The crimson tufts of the mane lift in the wind, the horse tosses its head, the grass ripples.")]),
+        L(2, "Whoever brings them first, at dawn, takes my daughter home.", "low", 1.3, 4,
+          [(None, "A closed wooden palace gate at first grey light, mist on the path, two torches burning low on either "
+                  "side",
+            "Mist drifts across the path, the torch flames flicker and burn low, the sky slowly brightens.")]),
+        # 3. the race
+        L(3, "Now look closely at that list.", "low", 0.6, 3,
+          [(None, "Close view of " + TRAYS[0].lower() + TRAYS[1:] + ", warm light",
+            "The camera pushes in slowly over the trays, a little steam rises.")], ["swell_low"]),
+        L(3, "Sticky rice. Rice cakes. Elephants. Roosters. Horses.", "staccato", 0.5, 3,
+          [(None, "Close view of a woven tray heaped with white sticky rice, steam rising", "Steam curls up slowly."),
+           ("Rice cakes", "Close view of stacked square rice cakes wrapped in green leaves and tied with bamboo strings",
+            "The camera drifts slowly past the cakes."),
+           ("Elephants", "@L27", "The elephant lifts its trunk."),
+           ("Roosters", "@L28", "The rooster flaps its wings once."),
+           ("Horses", "@L29", "The crimson mane lifts in the wind.")]),
+        L(3, "Every single thing on it comes from the land.", "even", 0.5, 3,
+          [(None, "Green rice fields and rolling hills under a warm sky, a water buffalo far away, terraces climbing "
+                  "the hills",
+            "Wind ripples across the rice, clouds drift slowly, the buffalo walks.")]),
+        L(3, "Nothing comes from the water.", "punch", 1.1, 4,
+          [(None, f"An empty grey sea under a pale sky, nothing on it, {WATER}",
+            "Slow swells roll across the empty sea, a thin mist drifts.")]),
+        L(3, "Whether the king meant it or not, the race was decided before it began.", "low", 1.0, 3, None),
+        L(3, "Sơn Tinh was at the gate before first light, with everything on the list,", "lift", 0.3, 3,
+          [(None, f"A procession at a wooden palace gate in the dark before dawn, torches, a great elephant, a horse "
+                  f"with a crimson mane, men carrying trays on their heads, {ST} at the front. {PPL}",
+            "The procession moves slowly forward through the gate, the torch flames flicker, the elephant sways.")],
+          ["drums_distant"]),
+        L(3, "and by sunrise, Mỵ Nương was on the road to Tản Viên.", "even", 0.9, 3,
+          [(None, "A tiny procession on a long dirt road winding through rice fields toward a distant mountain with "
+                  "three peaks at sunrise, golden mist",
+            "The small procession moves along the road, the sun rises, mist lifts from the fields.")]),
+        L(3, "Thủy Tinh came later that morning.", "even", 0.5, 3,
+          [(None, f"{TT}, striding toward a wooden palace gate in the morning, rain and mist following behind him, "
+                  f"servants carrying baskets of pearls and fish. {PPL}",
+            "He strides forward, mist trails behind him, the servants follow.")]),
+        L(3, "He found the wedding over, and the road empty.", "low", 1.1, 4,
+          [(None, "An empty dirt road through rice fields toward distant mountains, river mist, a few flower petals "
+                  "in the dust",
+            "Mist drifts slowly over the empty road, a few petals blow across it.")]),
+        L(3, "If Thủy Tinh felt cheated, the story gives him reason.", "low", 0.8, 4,
+          [(None, f"{TT}, seen from behind, standing before a closed wooden palace gate, fists clenched, the sky "
+                  f"darkening",
+            "His hair lifts in a rising wind, dark clouds gather overhead.")]),
+        L(3, "And a god who feels cheated does not send a letter.", "punch", 0.5, 4,
+          [(None, "A sky darkening fast over the river delta, black clouds boiling up over the fields",
+            "Black clouds boil and spread across the sky, the light fades.")], ["thunder_distant"]),
+        L(3, "He calls the sea.", "punch", 1.2, 5,
+          [(None, f"A towering wall of black cloud and grey sea rolling in toward the land, {WATER}",
+            "The wall of cloud and water surges toward the land, lightning flashes inside it.")], ["thunder_close"]),
+        # 4. the war
+        L(4, "The rain came first.", "lift", 0.3, 4,
+          [(None, f"Heavy rain hammering down on the brown thatched roofs of a village, {BLD}",
+            "Rain hammers the roofs, water pours from the eaves.")], ["rain_burst"]),
+        L(4, "Then the wind, tearing the thatch from the roofs.", "lift", 0.3, 5,
+          [(None, f"Violent wind tearing bundles of thatch from the roofs of stilt houses, thatch flying, {BLD}",
+            "Thatch tears free and flies through the air, the houses shake, bamboo whips.")], ["wind_rain"]),
+        L(4, "Then the rivers left their beds and came across the fields like an army.", "lift", 0.4, 5,
+          [(None, f"Flood water bursting over a riverbank and rushing across flat rice fields, rank after rank of low "
+                  f"brown swells advancing like an army, {WATER}, bamboo bending, a thatched stilt house in their path",
+            "The brown flood surges forward across the rice fields in rolling ranks, spray lifts in the wind, the "
+            "bamboo bends, the water reaches the stilts of the house.")], ["flood_surge"]),
+        L(4, "The water took the rice. Then the houses. Then the lower hills.", "staccato", 0.4, 5,
+          [(None, f"Rice fields vanishing under fast brown water, {WATER}", "The water sweeps over the rice."),
+           ("Then the houses", f"Stilt houses half under brown flood water, {BLD}, {WATER}",
+            "The water climbs the stilts, a house leans."),
+           ("Then the lower hills", f"Low hills turned into islands in a brown flood, {WATER}",
+            "The water rises around the hills.")]),
+        L(4, "And then it began to climb Tản Viên itself.", "even", 0.9, 5,
+          [(None, f"Flood water climbing the forested flank of a great mountain, trees half under water, {WATER}",
+            "The water rises up the slope, the trees sway, the current swirls.")], ["flood_surge"]),
+        L(4, "Sơn Tinh did not run, and he did not go down to fight.", "low", 0.5, 4,
+          [(None, f"{ST}, standing calm on the summit of a mountain in a storm, looking down at the flood, rain "
+                  f"around him. {PPL}",
+            "Wind tugs at his shoulder cloth and feathers, rain falls, he stands still.")]),
+        L(4, "He lifted the mountain.", "punch", 0.8, 5,
+          [(None, f"{ST}, standing on the summit of a mountain with both hands lifting upward, the rock and forest "
+                  f"of the mountain visibly rising under his feet in layered slabs, flood water far below. {PPL}",
+            "The mountain slowly rises in layered slabs beneath him, dust and small stones fall from the rock, his "
+            "shoulder cloth and feathers move in the wind; he stays calm and steady.")], ["rumble"]),
+        L(4, "As the water rose, the hills rose higher.", "lift", 0.3, 5,
+          [(None, EARTH_UP, "The hills push upward, water pours off the rising slabs.")]),
+        L(4, "He tore up ridges and threw them into its path.", "lift", 0.9, 5,
+          [(None, f"Great ridges of rock and earth hurled through a stormy sky and crashing into brown flood water, "
+                  f"huge splashes, {WATER}",
+            "The rocks tumble through the air and crash into the water, spray bursts upward.")], ["thunder_close"]),
+        L(4, "And here, one medieval telling adds something the school version leaves out.", "low", 0.7, 3,
+          [(None, f"A village of stilt houses at the foot of a great mountain in grey rain, {BLD}",
+            "Rain falls softly, smoke drifts from a roof, mist moves along the mountain.")]),
+        L(4, "The people at the foot of the mountain did not hide.", "even", 0.4, 4,
+          [(None, f"Villagers standing together on a slope in the rain, holding bamboo poles and wooden mallets, "
+                  f"determined faces. {PPL}",
+            "Rain falls, the villagers step forward together, their feathers move in the wind.")]),
+        L(4, "They wove bamboo into fences to hold back the current.", "lift", 0.3, 4,
+          [(None, "Close view of hands weaving split bamboo strips into a tall fence at the edge of brown flood water",
+            "The hands weave the bamboo strips quickly, water laps at the fence.")]),
+        L(4, "They beat drums and pounded their rice pestles, raising a din against the water.", "lift", 0.7, 5,
+          [(None, f"Villagers striking {DRUM} with mallets in the rain. {PPL}",
+            "The mallets strike the drum again and again, rain bounces off the bronze."),
+           ("pounded", f"Villagers pounding long wooden rice pestles into wooden mortars in the rain. {PPL}",
+            "The pestles rise and fall in rhythm, rain splashes.")], ["bronze_drum"]),
+        L(4, "They fought for the mountain.", "punch", 1.0, 5,
+          [(None, f"Wide view: tiny villagers on a slope below, the mountain towering above them, a storm overhead, "
+                  f"brown flood water below, {WATER}",
+            "The storm churns above, rain sweeps across, the water heaves below.")], ["drums_distant"]),
+        L(4, "The war went on for months.", "low", 0.7, 3,
+          [(None, f"Grey rainy days over flooded fields, a lone thatched hut, endless rain, {WATER}",
+            "Rain falls steadily, clouds drift, the light dims and brightens.")]),
+        L(4, "Until, slowly, the water lost its strength and slid back down the valleys toward the sea.", "low", 0.6, 2,
+          [(None, f"Brown flood water receding down a valley toward a distant sea, wet mud and fields reappearing, "
+                  f"{WATER}",
+            "The water slowly slides back down the valley, wet fields appear, the sky lightens.")], ["water_recede"]),
+        L(4, "Thủy Tinh went with it.", "low", 0.7, 2,
+          [(None, f"{TT}, seen from a distance over the receding water, turning away and fading into mist",
+            "He slowly dissolves into the drifting mist, the water flows away.")]),
+        L(4, "But he did not give up. He only left.", "punch", 1.4, 4, None),
+        # 5. the older story
+        L(5, "Here is the strange part.", "even", 0.6, 3,
+          [(None, f"A rolled paper scroll tied with a cord and {BOOK} lying on a low wooden desk beside {LAMP}, dark "
+                  f"room",
+            "The lamp flame flickers, shadows move slowly over the desk.")], ["swell_low"]),
+        L(5, "That nine-tusked elephant, the one every Vietnamese child can picture,", "even", 0.3, 3,
+          [(None, "@L27", "The camera pushes in slowly on the elephant, its ears move.")]),
+        L(5, "is not in Lĩnh Nam chích quái, the collection of tales where this story was written down in medieval "
+             "Vietnam.", "even", 0.6, 3,
+          [(None, f"A scholar of medieval Vietnam in a plain dark-brown wrapped garment writing with a brush at a low "
+                  f"wooden desk by the light of {LAMP}, stacks of {BOOK}, night",
+            "The brush moves over the paper, the lamp flame flickers, his shadow moves on the wall.")]),
+        L(5, "In that telling, the king asks only for betrothal gifts, and promises his daughter to whoever brings "
+             "them first.", "even", 0.6, 2,
+          [(None, f"{KING}, holding out one open hand, simple gifts of folded cloth and woven baskets on the mat "
+                  f"beside him",
+            "He slowly opens his hand, the lamp light flickers.")]),
+        L(5, "Somewhere between that old text and the version told today, the gifts became impossible.", "low", 1.0,
+          3, [(None, "@L27", "Mist slowly drifts in front of the elephant until it is half hidden.")]),
+        L(5, "But the old text keeps a detail that is easy to miss.", "low", 0.5, 3,
+          [(None, f"{BOOK}, lying open on a low wooden desk beside {LAMP}",
+            "The lamp flame flickers, a page lifts slightly in a draught.")]),
+        L(5, "It gives the war a season:", "even", 0.3, 3,
+          [(None, "Tall late-summer monsoon clouds building over green rice fields",
+            "The clouds build and drift, the rice sways.")]),
+        L(5, "the seventh or eighth month of the lunar year, when, it says, wind and flood still damage the crops of "
+             "the people below the mountain.", "low", 0.8, 4,
+          [(None, f"Drowned rice fields under brown water below a mountain, bent rice stalks, {WATER}",
+            "Water flows over the bent rice, wind ripples the surface.")]),
+        L(5, "Still.", "punch", 0.8, 4,
+          [(None, f"Close view of rain drops falling into still brown flood water, rings spreading, {WATER}",
+            "Rain drops fall and rings spread slowly across the water.")]),
+        L(5, "The men who wrote that line were not describing a magical past.", "low", 0.4, 4,
+          [(None, f"Close view of a brush resting across {BOOK} beside {LAMP}",
+            "The flame flickers, its light moves on the paper.")]),
+        L(5, "They were describing their own weather.", "low", 1.3, 4,
+          [(None, f"Rain sweeping over the wide river delta, villages and dikes under a grey sky, {BLD}",
+            "Rain sweeps across the delta, clouds roll slowly.")], ["rain_burst"]),
+        # 6. what it means
+        L(6, "The Red River gathers its water from the mountains of southern China and northern Vietnam,", "even",
+          0.3, 2,
+          [(None, "Range after range of misty mountains, clouds lying in the valleys, rivers in the folds",
+            "Clouds drift slowly through the valleys.")], ["swell_low"]),
+        L(6, "and in late summer, the monsoon pours into it all at once.", "even", 0.6, 3,
+          [(None, "Dark monsoon rain fronts pouring over mountain ridges, streams turning white",
+            "The rain fronts sweep over the ridges, the streams swell.")], ["rain_burst"]),
+        L(6, "For as long as people have farmed the delta, they have lived beside a river that can rise higher than "
+             "their fields.", "even", 0.8, 3,
+          [(None, "A brown river held high between earthen banks, its water above the level of the rice fields beside "
+                  "it, small farmers working in the fields below",
+            "The river flows high between its banks, the farmers bend and work, clouds drift.")]),
+        L(6, "Their answer was earth.", "punch", 0.9, 3,
+          [(None, f"Villagers carrying baskets of soil on shoulder poles, building up a long earthen dike. {PPL}",
+            "The villagers walk up the dike and tip out their baskets, soil slides down.")]),
+        L(6, "The chronicles record a great dike raised beside the capital in the year 1108.", "even", 0.4, 2,
+          [(None, "A great earthen dike beside an old town of timber buildings, workers on top of it, a wide river "
+                  "beside it",
+            "Workers move along the top of the dike, the river flows past.")]),
+        L(6, "In 1248, the Trần court ordered dikes built along the river all the way to the sea.", "even", 0.9, 2,
+          [(None, "A long earthen dike running beside a wide river all the way to the horizon and the sea",
+            "The camera glides slowly along the dike, clouds drift, the river flows.")]),
+        L(6, "Now read the legend again.", "low", 0.7, 3,
+          [(None, "@L48", "He stands calm on the summit, the wind moves his feathers, clouds drift slowly.")]),
+        L(6, "A spirit who beats the flood by raising the land.", "low", 0.5, 4,
+          [(None, "@L50", "The land rises slowly, water pours from its edges.")]),
+        L(6, "People weaving bamboo and beating drums beside him.", "low", 0.7, 4,
+          [(None, VILLAGERS, "The villagers weave and strike the drum, rain falls.")]),
+        L(6, "That is not only a myth.", "punch", 0.6, 4,
+          [(None, f"Close view of the engraved star and flying birds on the top of {DRUM}, wet with rain",
+            "Rain drops land and run across the bronze.")]),
+        L(6, "That is a dike.", "punch", 1.5, 5,
+          [(None, f"A massive earthen dike holding back a brown flood: the water high on one side, dry rice fields and "
+                  f"stilt houses safe on the other, {WATER}",
+            "The flood presses against the dike, the fields behind it stay calm, clouds drift.")], ["swell_short"]),
+        L(6, "Sơn Tinh is still honoured as Tản Viên Sơn Thánh, one of the Four Immortals of Vietnamese folk belief,",
+          "even", 0.3, 2,
+          [(None, "An old timber temple roof among tall trees in mist on a mountain slope, a thin line of incense smoke, "
+                  "no statues",
+            "Mist drifts through the trees, the incense smoke curls upward.")]),
+        L(6, "and his temples still stand on the slopes of Mount Ba Vì, west of Hanoi.", "even", 0.9, 2,
+          [(None, "Mount Ba Vì with its peaks above the clouds, forested slopes, seen from the green plain below",
+            "Clouds move slowly around the peaks.")]),
+        L(6, "And Thủy Tinh?", "punch", 0.8, 3,
+          [(None, "Dark calm water at dusk, a faint reflection of the sky, very still",
+            "Slow ripples spread across the dark water.")]),
+        L(6, "The story never destroys him.", "low", 0.6, 3,
+          [(None, f"{TT}, a small figure standing far away on calm water in evening mist",
+            "Mist drifts around him, the water moves gently.")]),
+        L(6, "The water is not evil. It is only patient.", "low", 1.6, 4, None),
+        # 7. closing
+        L(7, "So in the seventh month, when the Red River turns the colour of rust,", "low", 0.4, 3,
+          [(None, "@L01", "Rain falls, the brown river swells slowly in the dark.")], ["swell_low"]),
+        L(7, "there are two ways to explain what is coming up the valley.", "low", 0.6, 3,
+          [(None, "A long valley seen from above with a brown river winding through it under heavy clouds",
+            "Clouds roll slowly along the valley, the river glints.")]),
+        L(7, "One is rainfall, measured in millimetres, far upstream.", "even", 0.6, 2,
+          [(None, "Rain falling on distant blue mountains far upstream, a thin silver river below",
+            "Rain drifts across the mountains.")]),
+        L(7, "The other is a rejected suitor, coming back for his bride.", "low", 1.0, 4,
+          [(None, "@L12", "Rain sweeps across, his hair moves, the water rises around his feet.")], ["thunder_distant"]),
+        L(7, "And if you stand on the dike on a night like that, it is not hard to hear the drums.", "low", 0.8, 4,
+          [(None, "@L04", "The mallets strike the drum, the torch flickers in the rain.")], ["drums_distant"]),
+        L(7, "The mountain is waiting.", "low", 3.0, 5,
+          [(None, "Mount Tản Viên, a tall mountain with three peaks standing calm above a storm, lightning flickering "
+                  "in the clouds far below, the summit clear",
+            "Lightning flickers in the clouds below, mist drifts around the calm peaks.")], ["swell_title"]),
+    ]
+    SECTION_NAMES = {1: "Cold open", 2: "The test", 3: "The race", 4: "The war", 5: "The older story",
+                     6: "What it means", 7: "Back to the dike"}
+    TITLE_AFTER_LINE = 13           # the title card sits on the long pause after line 13
+    return LINES, SECTION_NAMES, TITLE_AFTER_LINE
 
 
 @app.cell
 def _(WORK, mo):
     # ---------------------------------------------------------------- helpers
+    import hashlib
     import json
     import platform
     import resource
@@ -166,8 +562,6 @@ def _(WORK, mo):
             return f"({type(e).__name__}: {e})"
 
     def cgroup_memory():
-        """Memory limit of this sandbox as the kernel enforces it (cgroup v2, then v1). /proc/meminfo shows the
-        whole host, which is not what this notebook may use."""
         for lim, cur in (("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.current"),
                          ("/sys/fs/cgroup/memory/memory.limit_in_bytes", "/sys/fs/cgroup/memory/memory.usage_in_bytes")):
             try:
@@ -181,29 +575,35 @@ def _(WORK, mo):
         return "không đọc được"
 
     def free_gb(path=WORK):
-        vals = []
         try:
-            vals.append(shutil.disk_usage(path).free / 1e9)
+            return shutil.disk_usage(path).free / 1e9
         except Exception:
-            pass
-        vals = [v for v in vals if 0 <= v < 1e6]
-        return min(vals) if vals else None
+            return None
 
     def ram_peak_gib():
-        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20   # Linux: KiB
+        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20
 
     def gpu_line():
-        return sh(["nvidia-smi", "--query-gpu=name,memory.total,memory.used,temperature.gpu",
+        return sh(["nvidia-smi", "--query-gpu=name,memory.total,memory.used,utilization.gpu,temperature.gpu",
                    "--format=csv,noheader"]) or "nvidia-smi returned nothing"
+
+    def key_of(*parts):
+        return hashlib.sha256(json.dumps(parts, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:12]
 
     def log_event(**rec):
         rec["ts"] = time.strftime("%Y-%m-%dT%H:%M:%S")
-        with open(WORK / "clips_log.jsonl", "a", encoding="utf-8") as f:
+        with open(WORK / "run_log.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+    def read_json(path, default):
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return default
 
     def error_report(stage):
         vers = []
-        for m in ("torch", "diffusers", "transformers", "accelerate", "peft", "marimo"):
+        for m in ("torch", "diffusers", "transformers", "accelerate", "kokoro", "marimo"):
             try:
                 vers.append(f"{m}={__import__('importlib.metadata').metadata.version(m)}")
             except Exception:
@@ -214,17 +614,21 @@ def _(WORK, mo):
         (WORK / "last_error.txt").write_text(text, encoding="utf-8")
         return mo.md(f"### Lỗi ở bước `{stage}` - chép nguyên khối dưới đây gửi lại\n\n```text\n{text}\n```")
 
-    return cgroup_memory, error_report, free_gb, gpu_line, json, log_event, ram_peak_gib, sh, sys, time
+    return (cgroup_memory, error_report, free_gb, gpu_line, json, key_of, log_event, ram_peak_gib, read_json, sh,
+            shutil, subprocess, sys, time)
 
 
 @app.cell
 def _(WORK, cgroup_memory, gpu_line, mo, sh, sys):
-    # ---------------------------------------------------------------- 1. environment
+    # ---------------------------------------------------------------- 0. environment
     import importlib.util as _ilu
 
-    REQUIRED = {"numpy": "numpy", "torch": "torch", "PIL": "pillow", "imageio_ffmpeg": "imageio-ffmpeg",
-                "diffusers": "diffusers", "transformers": "transformers", "accelerate": "accelerate",
-                "safetensors": "safetensors", "huggingface_hub": "huggingface_hub", "ftfy": "ftfy", "peft": "peft"}
+    REQUIRED = {"numpy": "numpy", "torch": "torch", "soundfile": "soundfile", "PIL": "pillow",
+                "cv2": "opencv-python-headless", "imageio_ffmpeg": "imageio-ffmpeg", "diffusers": "diffusers",
+                "transformers": "transformers", "accelerate": "accelerate", "safetensors": "safetensors",
+                "huggingface_hub": "huggingface_hub", "ftfy": "ftfy", "kokoro": "kokoro", "misaki": "misaki",
+                "phonemizer": "phonemizer-fork", "espeakng_loader": "espeakng-loader", "loguru": "loguru",
+                "font_source_serif_pro": "font-source-serif-pro", "font_source_sans_pro": "font-source-sans-pro"}
 
     def missing_packages():
         out = []
@@ -238,117 +642,166 @@ def _(WORK, cgroup_memory, gpu_line, mo, sh, sys):
 
     _missing = missing_packages()
     mo.md(f"""
-    ## 1. Kiểm tra môi trường (chụp màn hình bảng này gửi lại)
+    ## 0. Kiểm tra môi trường
 
     | | |
     |---|---|
     | Python | `{sys.version.split()[0]}` |
     | GPU | `{gpu_line()}` |
-    | RAM được phép dùng (cgroup) | **{cgroup_memory()}** |
+    | RAM (cgroup) | {cgroup_memory()} |
     | Gói còn thiếu | {", ".join(f"`{p}`" for p in _missing) if _missing else "không thiếu gói nào"} |
-
-    Đĩa, đúng như hệ thống báo (`df -h`):
 
     ```text
     {sh(["df", "-h", str(WORK)])}
     ```
 
-    Cần cho cả bài thử: khoảng 33 GB (tranh) + 34,2 GB (5B) = **khoảng 67 GB**; thêm bước 14B: **khoảng 115 GB nữa**.
-    Có nút xóa model đã dùng xong để lấy lại chỗ.
+    Cần khoảng **70 GB đĩa** (Z-Image 33 GB + Wan 5B 34 GB, có nút xóa Z-Image sau bước 3) và GPU *RTX Pro 6000*.
+    Nếu dòng GPU trống: bật GPU ở nút cấu hình máy trên thanh tiêu đề rồi chạy lại ô này.
     """)
     return (missing_packages,)
 
 
 @app.cell
-def _(VIDEO_MODES, mo):
+def _(mo):
+    # ---------------------------------------------------------------- all buttons and inputs
     install_btn = mo.ui.run_button(label="(Dự phòng) Cài gói còn thiếu", kind="warn")
-    still_btn = mo.ui.run_button(label="Vẽ 3 khung hình đầu (Z-Image)", kind="success")
-    free_zimage_btn = mo.ui.run_button(label="Xóa file Z-Image khỏi đĩa (khoảng 33 GB)", kind="neutral")
-    dl5_btn = mo.ui.run_button(label="Tải model 5B (34,2 GB)", kind="success")
-    dl14a_btn = mo.ui.run_button(label="14B phần 1: VAE + chuyên gia nhiễu cao (57,7 GB)", kind="success")
-    dl14b_btn = mo.ui.run_button(label="14B phần 2: chuyên gia nhiễu thấp (57,2 GB)", kind="success")
-    dl14c_btn = mo.ui.run_button(label="14B phần 3: Lightning LoRA 4 bước (2,5 GB)", kind="success")
-    free5_btn = mo.ui.run_button(label="Xóa transformer 5B khỏi đĩa (20 GB, giữ bộ mã hóa chữ)", kind="neutral")
-    mode_pick = mo.ui.dropdown(options=list(VIDEO_MODES), value="5B 720p (mặc định)", label="Model / chế độ")
-    shot_pick = mo.ui.multiselect(options=["S27", "S29", "S32"], value=["S27", "S29", "S32"], label="Cảnh")
-    seed_in = mo.ui.number(start=0, stop=10**9, step=1, value=7001, label="Seed video (đổi để làm lại)")
-    clip_btn = mo.ui.run_button(label="Tạo clip", kind="success")
-    return (clip_btn, dl14a_btn, dl14b_btn, dl14c_btn, dl5_btn, free5_btn, free_zimage_btn, install_btn, mode_pick,
-            seed_in, shot_pick, still_btn)
+    narr_btn = mo.ui.run_button(label="1. Tạo giọng đọc", kind="success")
+    still_btn = mo.ui.run_button(label="3. Vẽ tất cả tranh còn thiếu", kind="success")
+    redraw_in = mo.ui.text(placeholder="ví dụ: L27, L29", label="Vẽ lại các tranh (mã cảnh, cách nhau dấu phẩy)",
+                           full_width=True)
+    redraw_btn = mo.ui.run_button(label="Vẽ lại các tranh này", kind="neutral")
+    free_zimage_btn = mo.ui.run_button(label="Xóa Z-Image khỏi đĩa (33 GB) khi tranh đã ưng", kind="neutral")
+    dl_btn = mo.ui.run_button(label="4. Tải model video Wan2.2 5B (34 GB)", kind="success")
+    steps_pick = mo.ui.dropdown(options={"50 bước (chất lượng nhất, chậm nhất)": 50, "40 bước (mặc định)": 40,
+                                         "30 bước (nhanh hơn khoảng 25%)": 30},
+                                value="40 bước (mặc định)", label="Số bước khử nhiễu")
+    budget_in = mo.ui.number(start=5, stop=600, step=5, value=90, label="Chạy tối đa (phút) mỗi lần bấm")
+    test_btn = mo.ui.run_button(label="5a. Thử 3 clip (đo thời gian)", kind="success")
+    clips_btn = mo.ui.run_button(label="5b. Tạo tất cả clip còn thiếu", kind="success")
+    redo_in = mo.ui.text(placeholder="ví dụ: L08, L45", label="Làm lại clip của các cảnh (đổi seed)",
+                         full_width=True)
+    redo_btn = mo.ui.run_button(label="Làm lại các clip này", kind="neutral")
+    sound_btn = mo.ui.run_button(label="6. Làm âm thanh và trộn", kind="success")
+    render_btn = mo.ui.run_button(label="7. Dựng video cuối + kiểm tra", kind="success")
+    return (budget_in, clips_btn, dl_btn, free_zimage_btn, install_btn, narr_btn, redo_btn, redo_in, redraw_btn,
+            redraw_in, render_btn, sound_btn, steps_pick, still_btn, test_btn)
 
 
 @app.cell
-def _(install_btn, missing_packages, mo, sys):
-    # ---------------------------------------------------------------- 2. packages (fallback)
-    import shutil as _sh
-    import subprocess as _sp
+def _(WORK, install_btn, missing_packages, mo, shutil, subprocess, sys):
+    # ---------------------------------------------------------------- packages (fallback only)
+    def _pip_like(args):
+        cmd = (["uv", "pip", "install", "--python", sys.executable] if shutil.which("uv")
+               else [sys.executable, "-m", "pip", "install"]) + list(args)
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        return " ".join(cmd), r.returncode, (r.stdout + r.stderr)[-3000:]
 
-    _out = ""
-    if install_btn.value and missing_packages():
-        _cmd = (["uv", "pip", "install", "--python", sys.executable] if _sh.which("uv")
-                else [sys.executable, "-m", "pip", "install"]) + missing_packages()
-        _r = _sp.run(_cmd, capture_output=True, text=True)
-        _out = f"`{' '.join(_cmd)}` -> exit {_r.returncode}\n\n```text\n{(_r.stdout + _r.stderr)[-3000:]}\n```"
+    def _vendor_pure_wheel(name, version):
+        """kokoro/misaki are pure Python but declare python < 3.13: unpack the wheel next to the notebook."""
+        import io
+        import json as _j
+        import urllib.request
+        import zipfile
+        dest = WORK / "vendor"
+        dest.mkdir(parents=True, exist_ok=True)
+        meta = _j.load(urllib.request.urlopen(f"https://pypi.org/pypi/{name}/{version}/json", timeout=60))
+        url = next(u["url"] for u in meta["urls"] if u["filename"].endswith("py3-none-any.whl"))
+        zipfile.ZipFile(io.BytesIO(urllib.request.urlopen(url, timeout=120).read())).extractall(dest)
+        if str(dest) not in sys.path:
+            sys.path.insert(0, str(dest))
+        return url
+
+    if (WORK / "vendor").is_dir() and str(WORK / "vendor") not in sys.path:
+        sys.path.insert(0, str(WORK / "vendor"))
+
+    _log = []
+    if install_btn.value:
+        if missing_packages():
+            _log.append(_pip_like(missing_packages()))
         import importlib as _il
         _il.invalidate_caches()
+        if any(p in missing_packages() for p in ("kokoro", "misaki")):
+            for _n in ("kokoro", "misaki"):
+                try:
+                    _log.append((f"vendor {_n} 0.9.4", 0, _vendor_pure_wheel(_n, "0.9.4")))
+                except Exception as _e:
+                    _log.append((f"vendor {_n} 0.9.4", 1, repr(_e)))
+            _log.append(_pip_like(["loguru", "phonemizer-fork", "espeakng-loader", "transformers"]))
+            _il.invalidate_caches()
     deps_missing_after = missing_packages()
-    mo.vstack([mo.md("## 2. Cài gói\n\nĐồng ý khi marimo hỏi cài gói ở ô kế tiếp; chỉ bấm nút này nếu cách đó "
-                     "không được, rồi khởi động lại kernel."), install_btn, mo.md(_out),
-               mo.md(f"Gói còn thiếu sau bước này: **{', '.join(deps_missing_after) or 'không'}**")])
+    mo.vstack([
+        mo.md("### Cài gói\n\nĐồng ý khi marimo hỏi cài gói ở ô kế tiếp. Chỉ bấm nút này nếu cách đó không được, "
+              "rồi khởi động lại kernel."),
+        install_btn,
+        mo.md("\n\n".join(f"`{c}` -> exit {rc}\n\n```text\n{o}\n```" for c, rc, o in _log) if _log else ""),
+        mo.md(f"Gói còn thiếu: **{', '.join(deps_missing_after) or 'không'}**"),
+    ])
     return (deps_missing_after,)
 
 
 @app.cell
 def _(deps_missing_after, error_report, mo):
     # ---------------------------------------------------------------- imports
+    import importlib.util as _ilu2
+
     try:
         import accelerate  # noqa: F401
+        import cv2
         import diffusers
-        import ftfy  # noqa: F401  (the Wan pipelines clean prompts with it)
+        import font_source_sans_pro
+        import font_source_serif_pro
+        import ftfy  # noqa: F401  (Wan prompt cleaning)
         import imageio_ffmpeg
         import numpy as np
-        import peft  # noqa: F401  (LoRA loading)
+        import soundfile as sf
         import torch
         import transformers  # noqa: F401
-        from PIL import Image, ImageOps
+        from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
+        if _ilu2.find_spec("kokoro") is None:
+            import kokoro  # noqa: F401  (lets marimo offer to install it)
     except ModuleNotFoundError:
         raise
     except Exception:
         mo.stop(True, error_report("imports"))
-    _ok = all(hasattr(diffusers, n) for n in ("ZImagePipeline", "WanImageToVideoPipeline", "AutoencoderKLWan"))
-    mo.stop(not _ok, mo.md(f"**Dừng lại:** diffusers {diffusers.__version__} thiếu ZImagePipeline hoặc "
-                           "WanImageToVideoPipeline; nâng cấp diffusers trong bảng Packages."))
+
+    FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
+    _fonts = {}
+    for _mod in (font_source_serif_pro, font_source_sans_pro):
+        _fonts.update(_mod.font_files_ttf)
+    FONT_TITLE = _fonts.get("SourceSerifProSemibold")
+    FONT_SUB = _fonts.get("SourceSerifPro")
+    FONT_BOLD = _fonts.get("SourceSansProBold") or _fonts.get("SourceSansProSemibold")
+    _ok = (all(hasattr(diffusers, n) for n in ("ZImagePipeline", "WanImageToVideoPipeline", "AutoencoderKLWan"))
+           and all((FONT_TITLE, FONT_SUB, FONT_BOLD)))
+    mo.stop(not _ok, mo.md(f"**Dừng lại:** diffusers {diffusers.__version__} thiếu ZImagePipeline/WanImageToVideo"
+                           f"Pipeline (nâng cấp trong bảng Packages), hoặc thiếu font ({sorted(_fonts)[:6]})."))
     mo.md(f"Đã import. torch `{torch.__version__}`, CUDA `{torch.cuda.is_available()}`, diffusers "
           f"`{diffusers.__version__}`. Còn thiếu: {deps_missing_after or 'không'}.")
-    return Image, ImageOps, diffusers, imageio_ffmpeg, np, torch
+    return (FFMPEG, FONT_BOLD, FONT_SUB, FONT_TITLE, Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont,
+            ImageOps, cv2, np, sf, torch)
 
 
 @app.cell
-def _(HF_CACHE, MODELS, os):
-    # ---------------------------------------------------------------- downloads + model store
+def _(FFMPEG, HF_CACHE, MODELS, json, subprocess, torch):
+    # ---------------------------------------------------------------- model store, downloads, ffmpeg
     import builtins as _b
     import gc
-    import shutil as _shutil
+
     from huggingface_hub import snapshot_download
 
-    STORE = _b.__dict__.setdefault("_avp_clips_models", {})   # survives cell re-runs
+    STORE = _b.__dict__.setdefault("_avp_full_models", {})   # survives cell re-runs
 
     PATTERNS = {
         "zimage": ["model_index.json", "scheduler/*", "text_encoder/*", "tokenizer/*", "vae/*", "transformer/*"],
         "wan5b": ["model_index.json", "scheduler/*", "text_encoder/*", "tokenizer/*", "vae/*", "transformer/*"],
-        "wan14b_a": ["model_index.json", "scheduler/*", "vae/*", "transformer/*"],
-        "wan14b_b": ["model_index.json", "transformer_2/*"],
-        "wan5b_text": ["model_index.json", "text_encoder/*", "tokenizer/*"],
     }
 
     def snap(key):
-        repo_key = {"wan14b_a": "wan14b", "wan14b_b": "wan14b", "wan5b_text": "wan5b"}.get(key, key)
-        repo, rev = MODELS[repo_key]
+        repo, rev = MODELS[key]
         return snapshot_download(repo, revision=rev, cache_dir=HF_CACHE, allow_patterns=PATTERNS[key])
 
-    def local_snap(repo_key):
-        """Snapshot folder if it was downloaded already (no network)."""
-        repo, rev = MODELS[repo_key]
+    def local_snap(key):
+        repo, rev = MODELS[key]
         p = HF_CACHE / ("models--" + repo.replace("/", "--")) / "snapshots" / rev
         return str(p) if p.is_dir() else None
 
@@ -356,163 +809,420 @@ def _(HF_CACHE, MODELS, os):
         for k in keys or list(STORE):
             STORE.pop(k, None)
         gc.collect()
-        import torch
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
 
-    def delete_repo_files(repo_key, sub=None):
-        repo, _ = MODELS[repo_key]
-        root = HF_CACHE / ("models--" + repo.replace("/", "--"))
-        if sub is None:
-            _shutil.rmtree(root, ignore_errors=True)
-            return
-        # snapshot entries are links into blobs/: remove the blobs they point to, then the links
-        for snapdir in (root / "snapshots").glob("*"):
-            for f in (snapdir / sub).glob("*"):
-                try:
-                    target = f.resolve()
-                    f.unlink()
-                    if target.exists() and target != f:
-                        target.unlink()
-                except Exception:
-                    pass
+    def run_ffmpeg(args):
+        cmd = [FFMPEG, "-hide_banner", "-nostdin", "-y", *map(str, args)]
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if r.returncode != 0:
+            raise RuntimeError(f"ffmpeg failed ({r.returncode}): {' '.join(cmd)[:600]}\n{r.stderr[-2500:]}")
+        return r.stderr
 
-    _ = os
-    return STORE, delete_repo_files, free_gpu, local_snap, snap
+    def loudness(path):
+        """EBU R128 integrated loudness (LUFS), true peak (dBTP) and LRA of a file, measured by ffmpeg."""
+        e = run_ffmpeg(["-i", path, "-vn", "-af", "loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json", "-f", "null",
+                        "-"])
+        m = json.loads(e[e.rindex("{"): e.rindex("}") + 1])
+        return {"I": float(m["input_i"]), "TP": float(m["input_tp"]), "LRA": float(m["input_lra"]),
+                "thresh": float(m["input_thresh"]), "offset": float(m["target_offset"])}
+
+    return STORE, free_gpu, local_snap, loudness, run_ffmpeg, snap
 
 
 @app.cell
-def _(Image, ImageOps, MODELS, STILLS, STILL_H, STILL_STEPS, STILL_W, STORE, STYLE, TEST_SHOTS, UPLOAD, error_report,
-      free_gpu, free_zimage_btn, delete_repo_files, log_event, mo, snap, still_btn, time, torch):
-    # ---------------------------------------------------------------- 3. start frames
-    def start_frame_path(sid):
-        up = UPLOAD / f"{sid}.png"
-        return up if up.exists() else STILLS / f"{sid}.png"
+def _(CACHE, GAIN_DB, HF_CACHE, LEAD_IN_S, LEXICON, LINES, MODELS, PUNCH_PRE_S, SPEED, STORE, TAIL_S, VOICE,
+      VOICE_LANG, WORK, json, key_of, log_event, loudness, np, run_ffmpeg, sf, sys, time, torch):
+    # ---------------------------------------------------------------- narration functions (Kokoro-82M)
+    import importlib
+    import re
+    import types
 
-    def draw_stills():
-        from diffusers import ZImagePipeline
-        missing = [s for s in TEST_SHOTS if not start_frame_path(s[0]).exists()]
-        if not missing:
-            return []
-        free_gpu()
-        p = snap("zimage")
-        pipe = ZImagePipeline.from_pretrained(p, torch_dtype=torch.bfloat16).to("cuda")
-        STORE["zimage"] = pipe
-        pipe.set_progress_bar_config(disable=True)
-        done = []
-        for sid, seed, prompt, *_ in missing:
+    PUNCT = ",.:;!?"
+
+    def tts_text(display):
+        out = display
+        for disp, spoken in sorted(LEXICON, key=lambda e: -len(e[0])):
+            out = re.sub(rf"(?<!\w){re.escape(disp)}(?!\w)", spoken, out)
+        return out
+
+    def _kokoro_model_module():
+        """kokoro.model is pure PyTorch: import it without kokoro/__init__ (which pulls in spaCy)."""
+        if "kokoro.model" in sys.modules:
+            return sys.modules["kokoro.model"]
+        spec = importlib.util.find_spec("kokoro")
+        if "kokoro" not in sys.modules:
+            pkg = types.ModuleType("kokoro")
+            pkg.__path__ = list(spec.submodule_search_locations)
+            pkg.__spec__ = spec
+            sys.modules["kokoro"] = pkg
+        return importlib.import_module("kokoro.model")
+
+    def _tts_load():
+        repo, rev = MODELS["kokoro"]
+        if "tts" not in STORE:
+            from huggingface_hub import snapshot_download
+            p = snapshot_download(repo, revision=rev, cache_dir=HF_CACHE,
+                                  allow_patterns=["config.json", "kokoro-v1_0.pth", f"voices/{VOICE}.pt"])
+            try:
+                from loguru import logger
+                logger.disable("kokoro")
+            except Exception:
+                pass
+            model = _kokoro_model_module().KModel(repo_id=repo, config=f"{p}/config.json",
+                                                  model=f"{p}/kokoro-v1_0.pth").to("cuda").eval()
+            g2p = importlib.import_module("misaki.espeak").EspeakFallback(british=(VOICE_LANG == "b"))
+            pack = torch.load(f"{p}/voices/{VOICE}.pt", weights_only=True)
+            STORE["tts"] = (model, g2p, pack)
+        return STORE["tts"]
+
+    def synth_line(text, speed):
+        """-> (audio float32 at 24 kHz, [(punctuation, end time s)]); cached on disk."""
+        d = CACHE / "tts" / key_of(text, VOICE, VOICE_LANG, speed, MODELS["kokoro"][1])
+        if (d / "meta.json").exists():
+            m = json.loads((d / "meta.json").read_text(encoding="utf-8"))
+            return sf.read(d / "audio.wav", dtype="float32")[0], m["marks"]
+        model, g2p, pack = _tts_load()
+        ps, _ = g2p(types.SimpleNamespace(text=text))
+        ps = ps.replace("ɹɹ", "ɹ")
+        if len(ps) > 510:
+            raise ValueError(f"line too long for Kokoro ({len(ps)} phonemes): {text!r}")
+        with torch.inference_mode():
+            out = model(ps, pack[len(ps) - 1], speed, return_output=True)
+        audio = out.audio.detach().float().cpu().numpy()
+        dur = len(audio) / 24000
+        kept = [c for c in ps if c in model.vocab]
+        durs = [float(x) for x in out.pred_dur.tolist()]
+        marks = []
+        if len(durs) == len(kept) + 2:
+            edges = np.concatenate([[0.0], np.cumsum(durs)]) * (dur / sum(durs))
+            marks = [(c, round(float(edges[i + 2]), 4)) for i, c in enumerate(kept) if c in PUNCT]
+        d.mkdir(parents=True, exist_ok=True)
+        sf.write(d / "audio.wav", audio, 24000, subtype="PCM_16")
+        (d / "meta.json").write_text(json.dumps({"marks": marks, "phonemes": ps}, ensure_ascii=False),
+                                     encoding="utf-8")
+        return audio, marks
+
+    def build_narration():
+        """All lines with their direction (speed, level, pauses) -> one track at -16 LUFS and an exact timeline."""
+        t0 = time.perf_counter()
+        sr = 24000
+        parts = [np.zeros(int(LEAD_IN_S * sr), np.float32)]
+        timeline = []
+        pos = len(parts[0])
+        for i, ln in enumerate(LINES):
+            if ln["voice"] == "punch" and i > 0:
+                parts.append(np.zeros(int(PUNCH_PRE_S * sr), np.float32))
+                pos += len(parts[-1])
+            audio, marks = synth_line(tts_text(ln["text"]), SPEED[ln["voice"]])
+            audio = audio * 10 ** (GAIN_DB[ln["int"]] / 20)
+            start = pos / sr
+            parts.append(audio.astype(np.float32))
+            pos += len(audio)
+            timeline.append({"line": i + 1, "start": start, "end": pos / sr,
+                             "marks": [(c, start + t) for c, t in marks]})
+            gap = TAIL_S if i == len(LINES) - 1 else ln["pause"]
+            parts.append(np.zeros(int(gap * sr), np.float32))
+            pos += len(parts[-1])
+        mono = np.concatenate(parts)
+        raw = WORK / "audio" / "narration_raw.wav"
+        sf.write(raw, mono, sr, subtype="PCM_16")
+        m = loudness(raw)
+        dst = WORK / "audio" / "narration.wav"     # 48 kHz mono, -16 LUFS, room left for the mix
+        run_ffmpeg(["-i", raw, "-af", f"volume={-16.0 - m['I']:.2f}dB", "-ar", 48000, "-ac", 1, "-c:a", "pcm_s16le",
+                    dst])
+        info = {"wav": str(dst), "total_s": len(mono) / sr, "timeline": timeline, "loud_in": m,
+                "wall_s": round(time.perf_counter() - t0, 1), "voice": VOICE,
+                "lines_key": key_of([(ln["text"], ln["voice"], ln["pause"], ln["int"]) for ln in LINES])}
+        (WORK / "narration.json").write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
+        log_event(stage="narration", total_s=round(info["total_s"], 2), wall_s=info["wall_s"])
+        return info
+
+    return PUNCT, build_narration, tts_text
+
+
+@app.cell
+def _(LINES, WORK, build_narration, error_report, json, key_of, mo, narr_btn, read_json):
+    # ---------------------------------------------------------------- 1. narration
+    _key = key_of([(ln["text"], ln["voice"], ln["pause"], ln["int"]) for ln in LINES])
+    narration = None
+    if narr_btn.value:
+        try:
+            narration = build_narration()
+        except Exception:
+            mo.stop(True, error_report("narration"))
+    else:
+        _old = read_json(WORK / "narration.json", None)
+        if _old and _old.get("lines_key") == _key:
+            narration = _old
+    _ = json
+    if narration:
+        _m, _s = divmod(narration["total_s"], 60)
+        _out = mo.vstack([
+            mo.md(f"**Giọng đọc xong:** dài **{int(_m)} phút {_s:.0f} giây**, {len(narration['timeline'])} câu, "
+                  f"giọng `{narration['voice']}`."),
+            mo.audio(src=open(narration["wav"], "rb").read()),
+        ])
+    else:
+        _out = mo.md("_Chưa có giọng đọc._")
+    mo.vstack([mo.md("## 1. Giọng đọc\n\nMỗi câu đọc theo chỉ dẫn trong kịch bản: chậm và trầm ở câu `low`, nhanh hơn "
+                     "ở câu `lift`, dừng trước và sau câu ngắn `punch`, và có khoảng lặng riêng sau từng câu."),
+               narr_btn, _out])
+    return (narration,)
+
+
+@app.cell
+def _(CLIP_FPS, CLIP_MAX, FPS, FRAME_BUCKETS, LINES, PUNCT, TITLE_AFTER_LINE, XFADE_S, key_of):
+    # ---------------------------------------------------------------- shot plan functions
+    import math
+
+    def _cut_time(seg, text, phrase):
+        """Time inside a line where `phrase` starts: exact at punctuation (TTS timings), else by characters."""
+        idx = text.index(phrase)
+        before = text[:idx].rstrip()
+        if before and before[-1] in PUNCT and len(seg["marks"]) == sum(text.count(c) for c in PUNCT):
+            k = sum(before.count(c) for c in PUNCT)
+            return seg["marks"][k - 1][1] + 0.05
+        return seg["start"] + (seg["end"] - seg["start"]) * idx / len(text)
+
+    def plan_shots(narration):
+        tl = narration["timeline"]
+        shots = []
+        for n, (ln, seg) in enumerate(zip(LINES, tl), start=1):
+            if not ln["shots"]:
+                continue
+            prev_end = tl[n - 2]["end"] if n > 1 else 0.0
+            many = len(ln["shots"]) > 1
+            for k, (phrase, picture, motion) in enumerate(ln["shots"]):
+                if n == 1 and k == 0:
+                    t = 0.0
+                elif k == 0:
+                    t = seg["start"] - min(0.25, (seg["start"] - prev_end) / 2)
+                else:
+                    t = _cut_time(seg, ln["text"], phrase)
+                sid = f"L{n:02d}" + ("abcdef"[k] if many else "")
+                calm = ln["int"] <= 2 and not many and ln["voice"] != "punch"
+                section_turn = n > 1 and LINES[n - 2]["sec"] != ln["sec"] and k == 0
+                shots.append({"id": sid, "line": n, "sec": ln["sec"], "start": t, "picture": picture,
+                              "motion": motion, "int": ln["int"],
+                              "xfade_in": XFADE_S * (1.5 if section_turn else 1.0) if (calm or section_turn) else 0.0,
+                              "title": n == TITLE_AFTER_LINE})
+        total = narration["total_s"]
+        for a, b in zip(shots, shots[1:]):
+            a["end"] = b["start"]
+        shots[-1]["end"] = total
+        for i, s in enumerate(shots):
+            s["frames"] = int(round(s["end"] * FPS)) - int(round(s["start"] * FPS))
+            tail = shots[i + 1]["xfade_in"] if i + 1 < len(shots) else 0.0
+            s["need"] = s["frames"] + int(math.ceil(tail * FPS))       # frames past the cut feed the dissolve
+            s["parts"] = clip_parts(int(math.ceil(s["need"] * CLIP_FPS / FPS)) + 1)
+            s["still_id"] = s["picture"][1:] if s["picture"].startswith("@") else s["id"]
+            s["seed"] = 70000 + i * 37
+        ids = {s["id"] for s in shots}
+        bad = [s["picture"] for s in shots if s["picture"].startswith("@") and s["picture"][1:] not in ids]
+        if bad:
+            raise ValueError(f"picture references to unknown shots: {bad}")
+        if any(s["frames"] <= 0 for s in shots):
+            raise ValueError("a shot has no frames: " + str([s["id"] for s in shots if s["frames"] <= 0]))
+        return shots
+
+    def clip_parts(frames_needed):
+        """Frame counts of the clips for one shot. Longer than one clip: the next clip starts from the last frame
+        of the previous one (its first frame is dropped), so the motion continues without a cut."""
+        def bucket(n):
+            return next((b for b in FRAME_BUCKETS if b >= n), CLIP_MAX)
+        parts = [bucket(frames_needed)]
+        have = parts[0]
+        while have < frames_needed:
+            nxt = bucket(frames_needed - have + 1)
+            parts.append(nxt)
+            have += nxt - 1
+        return parts
+
+    def plan_key(shots):
+        return key_of([(s["id"], s["start"], s["end"]) for s in shots])
+
+    return clip_parts, plan_key, plan_shots
+
+
+@app.cell
+def _(CLIP_FPS, SECTION_NAMES, error_report, mo, narration, plan_shots):
+    # ---------------------------------------------------------------- 2. shot plan
+    mo.stop(narration is None, mo.md("## 2. Kế hoạch cảnh\n\n_Làm bước 1 trước._"))
+    try:
+        shots = plan_shots(narration)
+    except Exception:
+        mo.stop(True, error_report("plan"))
+    _clips = sum(len(s["parts"]) for s in shots)
+    _frames = sum(sum(s["parts"]) for s in shots)
+    _durs = [s["frames"] / 24 for s in shots]
+    _rows = "\n".join(
+        f"| {s['id']} | {SECTION_NAMES[s['sec']]} | {s['start']:.1f} | {s['frames'] / 24:.1f} s | "
+        f"{'+'.join(map(str, s['parts']))} | {'mờ dần' if s['xfade_in'] else 'cắt'} | "
+        f"{(s['picture'] if s['picture'].startswith('@') else s['picture'][:70] + '…')} |" for s in shots)
+    mo.vstack([
+        mo.md(f"## 2. Kế hoạch cảnh\n\n**{len(shots)} cảnh**, mỗi cảnh một clip chuyển động thật (cảnh dài thì nối "
+              f"2 clip). Tổng **{_clips} clip, {_frames} khung hình** ({_frames / CLIP_FPS / 60:.1f} phút video "
+              f"model phải tạo). Cảnh ngắn nhất {min(_durs):.1f} s, dài nhất {max(_durs):.1f} s, trung bình "
+              f"{sum(_durs) / len(_durs):.1f} s."),
+        mo.accordion({"Bảng tất cả cảnh": mo.md(
+            "| Cảnh | Phần | Bắt đầu (s) | Dài | Khung/clip | Chuyển cảnh | Tranh |\n|---|---|---|---|---|---|---|\n"
+            + _rows)}),
+    ])
+    return (shots,)
+
+
+@app.cell
+def _(Image, ImageOps, MODELS, STILLS, STILL_H, STILL_STEPS, STILL_W, STORE, STYLE, UPLOAD, WORK, free_gpu,
+      key_of, log_event, read_json, snap, time, torch):
+    # ---------------------------------------------------------------- start frame functions (Z-Image-Turbo)
+    import io
+
+    def redraw_counts():
+        return read_json(WORK / "redraws.json", {})
+
+    def still_seed(still_id, base):
+        return base + 100003 * int(redraw_counts().get(still_id, 0))
+
+    def still_path(shot_by_id, still_id):
+        up = UPLOAD / f"{still_id}.png"
+        if up.exists():
+            return up
+        s = shot_by_id[still_id]
+        k = key_of(s["picture"], STYLE, still_seed(still_id, s["seed"]), STILL_W, STILL_H, STILL_STEPS,
+                   MODELS["zimage"][1])
+        return STILLS / f"{still_id}_{k}.png"
+
+    def draw_stills(shots, only=None, progress=None):
+        by_id = {s["id"]: s for s in shots}
+        todo = [s for s in shots if not s["picture"].startswith("@") and (only is None or s["id"] in only)
+                and not still_path(by_id, s["id"]).exists()]
+        if not todo:
+            return 0
+        free_gpu("video", "tts")
+        if "zimage" not in STORE:
+            from diffusers import ZImagePipeline
+            STORE["zimage"] = ZImagePipeline.from_pretrained(snap("zimage"), torch_dtype=torch.bfloat16).to("cuda")
+            STORE["zimage"].set_progress_bar_config(disable=True)
+        pipe = STORE["zimage"]
+        for s in todo:
             t0 = time.perf_counter()
             with torch.inference_mode():
-                im = pipe(prompt=f"{prompt.rstrip('. ')}. {STYLE}", height=STILL_H, width=STILL_W,
-                          num_inference_steps=STILL_STEPS + 1, guidance_scale=0.0,
-                          generator=torch.Generator("cpu").manual_seed(seed)).images[0]
-            im.save(STILLS / f"{sid}.png")
-            log_event(stage="still", shot=sid, seed=seed, wall_s=round(time.perf_counter() - t0, 1))
-            done.append(sid)
-        free_gpu("zimage")          # the video model needs the card
-        return done
+                im = pipe(prompt=f"{s['picture'].rstrip('. ')}. {STYLE}", height=STILL_H, width=STILL_W,
+                          num_inference_steps=STILL_STEPS, guidance_scale=0.0,
+                          generator=torch.Generator("cpu").manual_seed(still_seed(s["id"], s["seed"]))).images[0]
+            im.save(still_path(by_id, s["id"]))
+            log_event(stage="still", shot=s["id"], wall_s=round(time.perf_counter() - t0, 1))
+            if progress:
+                progress.update()
+        return len(todo)
 
+    def thumb(path, w=300):
+        im = ImageOps.contain(Image.open(path).convert("RGB"), (w, w))
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=85)
+        return buf.getvalue()
+
+    return draw_stills, redraw_counts, still_path, thumb
+
+
+@app.cell
+def _(WORK, draw_stills, error_report, free_gpu, free_zimage_btn, json, mo, redraw_btn, redraw_counts, redraw_in,
+      shots, shutil, still_btn, still_path, thumb, time, HF_CACHE, MODELS):
+    # ---------------------------------------------------------------- 3. start frames
+    _by = {s["id"]: s for s in shots}
+    _own = [s for s in shots if not s["picture"].startswith("@")]
     _msg = ""
-    if still_btn.value:
+    if redraw_btn.value and redraw_in.value.strip():
+        _ids = [x.strip().upper() for x in redraw_in.value.replace(";", ",").split(",") if x.strip()]
+        _ids = [i if i.startswith("L") else "L" + i for i in _ids]
+        _bad = [i for i in _ids if i not in _by or _by[i]["picture"].startswith("@")]
+        _ok = [i for i in _ids if i not in _bad]
+        _c = redraw_counts()
+        for _i in _ok:
+            _c[_i] = int(_c.get(_i, 0)) + 1
+        (WORK / "redraws.json").write_text(json.dumps(_c), encoding="utf-8")
         try:
             _t0 = time.perf_counter()
-            _d = draw_stills()
-            _msg = f"Đã vẽ {len(_d)} khung trong {time.perf_counter() - _t0:.0f} s (gồm tải model). Z-Image đã rời GPU."
+            with mo.status.progress_bar(total=len(_ok), title="Đang vẽ lại") as _bar:
+                _n = draw_stills(shots, only=set(_ok), progress=_bar)
+            _msg = f"Đã vẽ lại {_n} tranh trong {time.perf_counter() - _t0:.0f} s."
+        except Exception:
+            mo.stop(True, error_report("redraw"))
+        if _bad:
+            _msg += f" Bỏ qua mã không có tranh riêng: {', '.join(_bad)}."
+    if still_btn.value:
+        _todo = [s for s in _own if not still_path(_by, s["id"]).exists()]
+        try:
+            _t0 = time.perf_counter()
+            with mo.status.progress_bar(total=max(1, len(_todo)), title="Đang vẽ tranh") as _bar:
+                _n = draw_stills(shots, progress=_bar)
+            _msg = f"Đã vẽ {_n} tranh trong {time.perf_counter() - _t0:.0f} s (gồm tải model nếu là lần đầu)."
         except Exception:
             mo.stop(True, error_report("stills"))
     if free_zimage_btn.value:
         free_gpu("zimage")
-        delete_repo_files("zimage")
-        _msg += " Đã xóa file Z-Image khỏi đĩa."
-
-    def _thumb(path):
-        import io
-        im = Image.open(path).convert("RGB")
-        im = ImageOps.contain(im, (480, 270))
-        buf = io.BytesIO()
-        im.save(buf, "JPEG", quality=88)
-        return buf.getvalue()
-
-    _have = [s[0] for s in TEST_SHOTS if start_frame_path(s[0]).exists()]
+        shutil.rmtree(HF_CACHE / ("models--" + MODELS["zimage"][0].replace("/", "--")), ignore_errors=True)
+        _msg += " Đã xóa Z-Image khỏi đĩa."
+    _have = [s for s in _own if still_path(_by, s["id"]).exists()]
+    _grid = [mo.vstack([mo.image(src=thumb(still_path(_by, s["id"]))), mo.md(f"**{s['id']}**")]) for s in _have]
     mo.vstack([
-        mo.md("## 3. Khung hình đầu\n\nẢnh trong `avp_clips/stills_upload/<mã cảnh>.png` (nếu có) được dùng thay "
-              "cho ảnh vẽ ở đây."),
-        mo.hstack([still_btn, free_zimage_btn]), mo.md(_msg),
-        mo.hstack([mo.image(src=_thumb(start_frame_path(s)), caption=f"{s} ({start_frame_path(s).parent.name})")
-                   for s in _have]) if _have else mo.md("_Chưa có khung hình nào._"),
-    ])
-    return (start_frame_path,)
-
-
-@app.cell
-def _(MODELS, delete_repo_files, dl14a_btn, dl14b_btn, dl14c_btn, dl5_btn, error_report, free5_btn, free_gb,
-      LIGHTNING_DIR, HF_CACHE, local_snap, mo, sh, snap, time, WORK):
-    # ---------------------------------------------------------------- 4. downloads (one button per part)
-    from pathlib import Path as _Path
-
-    from huggingface_hub import hf_hub_download
-
-    _log = []
-
-    def _dl(label, fn):
-        t0 = time.perf_counter()
-        try:
-            fn()
-            _log.append(f"{label}: xong trong {time.perf_counter() - t0:.0f} s")
-        except Exception:
-            mo.stop(True, error_report(f"download {label}"))
-
-    if dl5_btn.value:
-        _dl("5B", lambda: snap("wan5b"))
-    if dl14a_btn.value:
-        _dl("14B phần 1", lambda: (snap("wan5b_text"), snap("wan14b_a")))
-    if dl14b_btn.value:
-        _dl("14B phần 2", lambda: snap("wan14b_b"))
-    if dl14c_btn.value:
-        _dl("Lightning", lambda: [hf_hub_download(MODELS["lightning"][0], f"{LIGHTNING_DIR}/{n}_noise_model.safetensors",
-                                                  revision=MODELS["lightning"][1], cache_dir=HF_CACHE)
-                                  for n in ("high", "low")])
-    if free5_btn.value:
-        delete_repo_files("wan5b", "transformer")
-        _log.append("Đã xóa transformer 5B (bộ mã hóa chữ giữ lại cho 14B).")
-
-    def _has(repo_key, sub):
-        s = local_snap(repo_key)
-        return bool(s) and any((_Path(s) / sub).glob("*.safetensors"))
-
-    _state = {"5B": _has("wan5b", "transformer"), "bộ mã hóa chữ": _has("wan5b", "text_encoder"),
-              "14B nhiễu cao": _has("wan14b", "transformer"), "14B nhiễu thấp": _has("wan14b", "transformer_2")}
-    _free = free_gb()
-    mo.vstack([
-        mo.md("## 4. Tải model video\n\nBấm từng nút, đợi xong rồi mới bấm nút sau. Bước 14B chỉ cần khi 5B chưa "
-              "đạt."),
-        mo.hstack([dl5_btn, free5_btn]), mo.hstack([dl14a_btn, dl14b_btn, dl14c_btn]),
-        mo.md("\n\n".join(_log)),
-        mo.md("Đã có trên đĩa: " + ", ".join(f"{k} {'✔' if v else '✘'}" for k, v in _state.items()) +
-              f"  \nĐĩa trống (Python): {f'{_free:.0f} GB' if _free is not None else 'không xác định'}"
-              f"\n\n```text\n{sh(['df', '-h', str(WORK)])}\n```"),
+        mo.md(f"## 3. Tranh khởi đầu\n\n{len(_have)}/{len(_own)} tranh đã có (cảnh ghi `@Lxx` dùng lại tranh của cảnh "
+              "đó). Tranh của bạn đặt ở `avp_full/stills_upload/<mã cảnh>.png` sẽ được dùng thay. Xem kỹ: trống "
+              "đồng không có chân, không đồ vật hiện đại, không chữ, đúng trang phục."),
+        mo.hstack([still_btn, free_zimage_btn]), mo.hstack([redraw_in, redraw_btn]), mo.md(_msg),
+        mo.hstack(_grid, wrap=True) if _grid else mo.md("_Chưa có tranh._"),
     ])
     return
 
 
 @app.cell
-def _(LIGHTNING_DIR, HF_CACHE, MODELS, NEGATIVE, STORE, VIDEO_MODES, VIDEO_STYLE, free_gpu, local_snap, os, snap,
-      torch):
-    # ---------------------------------------------------------------- video functions
+def _(dl_btn, error_report, free_gb, local_snap, mo, sh, snap, time, WORK):
+    # ---------------------------------------------------------------- 4. video model download
     from pathlib import Path as _P
 
-    def video_prompt(shot):
-        sid, _seed, _still, motion, scene = shot
-        return f"{scene} {motion} {VIDEO_STYLE}"
+    _msg = ""
+    if dl_btn.value:
+        _t0 = time.perf_counter()
+        try:
+            snap("wan5b")
+            _msg = f"Tải xong trong {time.perf_counter() - _t0:.0f} s."
+        except Exception:
+            mo.stop(True, error_report("download wan5b"))
+    _s = local_snap("wan5b")
+    _ready = bool(_s) and any((_P(_s) / "transformer").glob("*.safetensors"))
+    _free = free_gb()
+    mo.vstack([mo.md("## 4. Model video Wan2.2-TI2V-5B (Apache-2.0)"), dl_btn, mo.md(_msg),
+               mo.md(f"Trạng thái: **{'đã có trên đĩa' if _ready else 'chưa tải'}**. Đĩa trống: "
+                     f"{f'{_free:.0f} GB' if _free is not None else '?'}\n\n```text\n{sh(['df', '-h', str(WORK)])}\n```")])
+    return
+
+
+@app.cell
+def _(CLIPS, CLIP_FPS, CLIP_H, CLIP_W, GUIDANCE, MODELS, NEGATIVE, STORE, VIDEO_STYLE, WORK, Image, ImageOps, cv2,
+      free_gpu, key_of, local_snap, np, read_json, snap, torch):
+    # ---------------------------------------------------------------- video functions
+    from pathlib import Path as _P2
+
+    def video_prompt(s):
+        pic = s["picture"]
+        return f"{s['motion']} {VIDEO_STYLE}" if pic.startswith("@") else f"{pic.rstrip('. ')}. {s['motion']} {VIDEO_STYLE}"
+
+    def clip_seed(s):
+        return s["seed"] + 500009 * int(read_json(WORK / "clip_redo.json", {}).get(s["id"], 0))
+
+    def part_path(s, k, still_file, steps):
+        key = key_of(str(still_file.name), video_prompt(s), clip_seed(s), steps, s["parts"][:k + 1],
+                     MODELS["wan5b"][1], CLIP_W, CLIP_H)
+        return CLIPS / f"{s['id']}_p{k}_{s['parts'][k]}f_{key}.mp4"
 
     def encode_prompts(texts):
-        """Text encoder on the GPU once, embeddings kept on the CPU, encoder freed before the video model loads."""
         from diffusers import WanPipeline
         from transformers import AutoTokenizer, UMT5EncoderModel
         cached = STORE.setdefault("embeds", {})
-        todo = [t for t in texts + [NEGATIVE] if t not in cached]
+        todo = [t for t in list(texts) + [NEGATIVE] if t not in cached]
         if todo:
-            p = local_snap("wan5b") or snap("wan5b_text")
+            p = local_snap("wan5b") or snap("wan5b")
             tok = AutoTokenizer.from_pretrained(p, subfolder="tokenizer")
             enc = UMT5EncoderModel.from_pretrained(p, subfolder="text_encoder", torch_dtype=torch.bfloat16,
                                                    device_map="cuda")
@@ -524,140 +1234,945 @@ def _(LIGHTNING_DIR, HF_CACHE, MODELS, NEGATIVE, STORE, VIDEO_MODES, VIDEO_STYLE
                     cached[t] = e.to("cpu")
             del tp, enc
             free_gpu("none")
-            STORE["tokenizer_path"] = p
         return cached
 
-    def load_video_pipe(mode):
-        model, *_rest, steps, _g = VIDEO_MODES[mode]
-        lightning = model == "wan14b" and steps <= 8
-        tag = (model, lightning)
-        if STORE.get("video_tag") == tag:
+    def load_video_pipe():
+        if "video" in STORE:
             return STORE["video"]
-        free_gpu("video")
+        free_gpu("zimage", "tts")
         from diffusers import AutoencoderKLWan, WanImageToVideoPipeline, WanTransformer3DModel
         from transformers import AutoTokenizer
-        p = local_snap(model) or snap("wan5b" if model == "wan5b" else "wan14b_a")
-        _need = ["transformer"] + (["transformer_2"] if model == "wan14b" else [])
-        _gone = [d for d in _need if not any((_P(p) / d).glob("*.safetensors"))]
-        if _gone:
-            raise RuntimeError(f"Chưa tải đủ model {model}: thiếu {_gone}. Bấm các nút tải ở mục 4 trước.")
-        tok = AutoTokenizer.from_pretrained(STORE.get("tokenizer_path") or local_snap("wan5b"), subfolder="tokenizer")
+        p = local_snap("wan5b")
+        if not p or not any((_P2(p) / "transformer").glob("*.safetensors")):
+            raise RuntimeError("Chưa tải model Wan 5B: bấm nút ở bước 4 trước.")
+        tok = AutoTokenizer.from_pretrained(p, subfolder="tokenizer")
         vae = AutoencoderKLWan.from_pretrained(p, subfolder="vae", torch_dtype=torch.float32).to("cuda")
-        # load straight onto the GPU, shard by shard, so the 32 GiB of system RAM is not the limit
         tr = WanTransformer3DModel.from_pretrained(p, subfolder="transformer", torch_dtype=torch.bfloat16,
                                                    device_map="cuda")
-        kw = {}
-        if model == "wan14b":
-            torch.cuda.empty_cache()
-            kw["transformer_2"] = WanTransformer3DModel.from_pretrained(p, subfolder="transformer_2",
-                                                                        torch_dtype=torch.bfloat16, device_map="cuda")
         pipe = WanImageToVideoPipeline.from_pretrained(p, tokenizer=tok, text_encoder=None, vae=vae, transformer=tr,
-                                                       torch_dtype=torch.bfloat16, **kw)
-        if lightning:
-            from huggingface_hub import hf_hub_download
-            repo, rev = MODELS["lightning"]
-            for name, into2 in (("high", False), ("low", True)):
-                f = hf_hub_download(repo, f"{LIGHTNING_DIR}/{name}_noise_model.safetensors", revision=rev,
-                                    cache_dir=HF_CACHE)
-                pipe.load_lora_weights(os.path.dirname(f), weight_name=os.path.basename(f),
-                                       adapter_name=f"light_{name}", load_into_transformer_2=into2)
-        pipe.set_progress_bar_config(disable=False)
-        STORE["video"], STORE["video_tag"] = pipe, tag
+                                                       torch_dtype=torch.bfloat16)
+        pipe.set_progress_bar_config(disable=True)
+        STORE["video"] = pipe
         return pipe
 
-    def write_mp4(frames, path, fps):
+    def write_mp4(frames_u8, path, fps):
         import imageio_ffmpeg
-        import numpy as np
-        h, w = frames[0].shape[:2]
-        gen = imageio_ffmpeg.write_frames(str(path), (w, h), fps=fps, codec="libx264", macro_block_size=1,
-                                          output_params=["-crf", "17", "-preset", "medium"])
+        h, w = frames_u8[0].shape[:2]
+        tmp = path.with_suffix(".part.mp4")
+        gen = imageio_ffmpeg.write_frames(str(tmp), (w, h), fps=fps, codec="libx264", macro_block_size=1,
+                                          output_params=["-crf", "14", "-preset", "medium"])
         gen.send(None)
-        for f in frames:
-            gen.send(np.ascontiguousarray((np.clip(f, 0, 1) * 255).round().astype("uint8")))
+        for f in frames_u8:
+            gen.send(np.ascontiguousarray(f))
         gen.close()
+        tmp.replace(path)          # a clip file only appears when it is complete
 
-    return encode_prompts, load_video_pipe, video_prompt, write_mp4
+    def read_frames(path):
+        cap = cv2.VideoCapture(str(path))
+        out = []
+        while True:
+            ok, f = cap.read()
+            if not ok:
+                break
+            out.append(cv2.cvtColor(f, cv2.COLOR_BGR2RGB))
+        cap.release()
+        return out
+
+    def make_clip_part(s, k, still_file, steps, emb):
+        """Generate part k of shot s (part 0 from the start frame, later parts from the previous part's last
+        frame). Returns (path, seconds of generation)."""
+        import time as _t
+        path = part_path(s, k, still_file, steps)
+        if path.exists():
+            return path, 0.0
+        if k == 0:
+            start = Image.open(still_file).convert("RGB")
+        else:
+            prev = part_path(s, k - 1, still_file, steps)
+            if not prev.exists():
+                make_clip_part(s, k - 1, still_file, steps, emb)
+            start = Image.fromarray(read_frames(prev)[-1])
+        start = ImageOps.fit(start, (CLIP_W, CLIP_H), Image.LANCZOS)
+        pipe = load_video_pipe()
+        t0 = _t.perf_counter()
+        with torch.inference_mode():
+            frames = pipe(image=start, prompt_embeds=emb[video_prompt(s)].to("cuda", torch.bfloat16),
+                          negative_prompt_embeds=emb[NEGATIVE].to("cuda", torch.bfloat16),
+                          height=CLIP_H, width=CLIP_W, num_frames=s["parts"][k], num_inference_steps=steps,
+                          guidance_scale=GUIDANCE, generator=torch.Generator("cuda").manual_seed(clip_seed(s) + k),
+                          output_type="np").frames[0]
+        wall = _t.perf_counter() - t0
+        write_mp4([(np.clip(f, 0, 1) * 255).round().astype("uint8") for f in frames], path, CLIP_FPS)
+        return path, wall
+
+    def shot_parts_on_disk(s, still_file, steps):
+        return [part_path(s, k, still_file, steps) for k in range(len(s["parts"]))]
+
+    return clip_seed, encode_prompts, make_clip_part, read_frames, shot_parts_on_disk, video_prompt
 
 
 @app.cell
-def _(CLIPS, Image, ImageOps, NEGATIVE, TEST_SHOTS, VIDEO_MODES, clip_btn, encode_prompts, error_report, gpu_line,
-      load_video_pipe, log_event, mo, mode_pick, ram_peak_gib, seed_in, shot_pick, start_frame_path, time, torch,
-      video_prompt, write_mp4):
-    # ---------------------------------------------------------------- 5. make clips
-    _rows, _vids = [], []
-    if clip_btn.value:
-        _mode = mode_pick.value
-        _model, _w, _h, _nf, _fps, _steps, _g = VIDEO_MODES[_mode]
-        _shots = [s for s in TEST_SHOTS if s[0] in shot_pick.value and start_frame_path(s[0]).exists()]
-        mo.stop(not _shots, mo.md("**Chưa có khung hình đầu cho cảnh đã chọn.** Bấm nút vẽ ở mục 3 trước."))
+def _(CLIPS, CLIP_FPS, UPLOAD, WORK, budget_in, clips_btn, encode_prompts, error_report, gpu_line, json, log_event,
+      make_clip_part, mo, read_json, redo_btn, redo_in, shot_parts_on_disk, shots, steps_pick, still_path, test_btn,
+      time, torch, video_prompt):
+    # ---------------------------------------------------------------- 5. clips
+    _by = {s["id"]: s for s in shots}
+    _steps = int(steps_pick.value)
+
+    def _still_file(s):
+        return still_path(_by, s["still_id"])
+
+    def _done(s):
+        return _still_file(s).exists() and all(p.exists() for p in shot_parts_on_disk(s, _still_file(s), _steps))
+
+    _msg, _rows, _prev = "", [], []
+    if redo_btn.value and redo_in.value.strip():
+        _ids = [x.strip().upper() for x in redo_in.value.replace(";", ",").split(",") if x.strip()]
+        _ids = [i if i.startswith("L") else "L" + i for i in _ids if (i if i.startswith("L") else "L" + i) in _by]
+        _c = read_json(WORK / "clip_redo.json", {})
+        for _i in _ids:
+            _c[_i] = int(_c.get(_i, 0)) + 1
+        (WORK / "clip_redo.json").write_text(json.dumps(_c), encoding="utf-8")
+        _msg = f"Đã đổi seed cho {', '.join(_ids)}: bấm 5b để tạo lại."
+
+    _run = None
+    if test_btn.value:
+        _run = [s for s in shots if s["id"] in ("L08", "L45", "L49")][:3]
+    elif clips_btn.value:
+        _run = [s for s in shots if not _done(s)]
+    if _run is not None:
+        _missing_stills = [s["id"] for s in _run if not _still_file(s).exists()]
+        mo.stop(bool(_missing_stills), mo.md(f"**Thiếu tranh khởi đầu cho:** {', '.join(_missing_stills)}. "
+                                             "Làm bước 3 trước."))
+        _deadline = time.time() + 60 * float(budget_in.value)
         try:
-            _t0 = time.perf_counter()
-            _emb = encode_prompts([video_prompt(s) for s in _shots])
-            _t_enc = time.perf_counter() - _t0
-            _t0 = time.perf_counter()
-            _pipe = load_video_pipe(_mode)
-            _t_load = time.perf_counter() - _t0
-            _neg = _emb[NEGATIVE]
-            for _s in _shots:
-                _sid = _s[0]
-                _img = ImageOps.fit(Image.open(start_frame_path(_sid)).convert("RGB"), (_w, _h), Image.LANCZOS)
-                torch.cuda.reset_peak_memory_stats()
-                _t1 = time.perf_counter()
-                with torch.inference_mode():
-                    _kw = dict(image=_img, prompt_embeds=_emb[video_prompt(_s)].to("cuda", torch.bfloat16),
-                               height=_h, width=_w, num_frames=_nf, num_inference_steps=_steps, guidance_scale=_g,
-                               generator=torch.Generator("cuda").manual_seed(int(seed_in.value)), output_type="np")
-                    if _g > 1.0:
-                        _kw["negative_prompt_embeds"] = _neg.to("cuda", torch.bfloat16)
-                    if _model == "wan14b":
-                        _kw["guidance_scale_2"] = _g
-                    _frames = _pipe(**_kw).frames[0]
-                _wall = time.perf_counter() - _t1
-                _path = CLIPS / f"{_sid}_{_model}_{_steps}st_{_w}x{_h}_seed{int(seed_in.value)}.mp4"
-                write_mp4(list(_frames), _path, _fps)
-                _vram = torch.cuda.max_memory_allocated() / 2**30
-                log_event(stage="clip", shot=_sid, mode=_mode, seed=int(seed_in.value), wall_s=round(_wall, 1),
-                          peak_vram_gib=round(_vram, 1), ram_peak_gib=round(ram_peak_gib(), 1),
-                          frames=int(len(_frames)), fps=_fps, file=_path.name)
-                _rows.append(f"| {_sid} | {_wall:.0f} s | {len(_frames)} khung / {len(_frames) / _fps:.1f} s | "
-                             f"{_vram:.1f} GiB | {ram_peak_gib():.1f} GiB | `{_path.name}` |")
-                _vids.append(mo.vstack([mo.md(f"**{_sid}**"), mo.video(src=_path.read_bytes(), controls=True,
-                                                                        loop=True, width=640)]))
-            _rows.insert(0, f"Mã hóa chữ {_t_enc:.0f} s, nạp model {_t_load:.0f} s. GPU: `{gpu_line()}`\n\n"
-                            "| Cảnh | Thời gian tạo | Độ dài | VRAM đỉnh | RAM đỉnh | File |\n|---|---|---|---|---|---|")
+            _emb = encode_prompts([video_prompt(s) for s in _run])
+            with mo.status.progress_bar(total=sum(len(s["parts"]) for s in _run), title="Đang tạo clip",
+                                        show_eta=True, show_rate=True) as _bar:
+                for _s in _run:
+                    if time.time() > _deadline:
+                        _msg = "Hết thời gian của lần chạy này: bấm 5b lần nữa để làm tiếp (clip đã xong được giữ)."
+                        break
+                    for _k in range(len(_s["parts"])):
+                        torch.cuda.reset_peak_memory_stats()
+                        _p, _wall = make_clip_part(_s, _k, _still_file(_s), _steps, _emb)
+                        if _wall:
+                            _vram = torch.cuda.max_memory_allocated() / 2**30
+                            log_event(stage="clip", shot=_s["id"], part=_k, frames=_s["parts"][_k], steps=_steps,
+                                      wall_s=round(_wall, 1), peak_vram_gib=round(_vram, 1))
+                            _rows.append(f"| {_s['id']} p{_k} | {_s['parts'][_k]} | {_wall:.0f} s | {_vram:.1f} GiB |")
+                        _bar.update()
+                    _prev.append(_s)
         except Exception:
-            mo.stop(True, error_report(f"clips {_mode}"))
+            mo.stop(True, error_report("clips"))
+
+    # measured speed -> projection for everything still missing
+    _log = [r for r in (json.loads(x) for x in (WORK / "run_log.jsonl").read_text(encoding="utf-8").splitlines()
+                        if x.strip()) if r.get("stage") == "clip" and r.get("steps") == _steps] \
+        if (WORK / "run_log.jsonl").exists() else []
+    _spf = (sum(r["wall_s"] for r in _log) / sum(r["frames"] for r in _log)) if _log else None
+    _left = [s for s in shots if not _done(s)]
+    _left_frames = sum(sum(s["parts"]) for s in _left)
+    _proj = (f"Đo được **{_spf:.2f} giây cho mỗi khung hình** ({_spf * 121 / 60:.1f} phút cho một clip 5 giây) ở "
+             f"{_steps} bước. Còn {len(_left)} cảnh / {_left_frames} khung: ước tính **{_spf * _left_frames / 3600:.1f} "
+             f"giờ GPU**." if _spf else "Chưa có số đo: bấm **5a** trước.")
+    _vids = []
+    for _s in (_prev or [])[-3:]:
+        _f = shot_parts_on_disk(_s, _still_file(_s), _steps)[0]
+        if _f.exists():
+            _vids.append(mo.vstack([mo.md(f"**{_s['id']}**"), mo.video(src=_f.read_bytes(), controls=True, loop=True,
+                                                                        width=420)]))
+    _ = (CLIPS, CLIP_FPS, UPLOAD)
     mo.vstack([
-        mo.md("## 5. Tạo clip\n\nChọn chế độ, cảnh và seed rồi bấm **Tạo clip**. Đổi seed để làm lại một cảnh. "
-              "Model đã nạp được giữ lại giữa các lần bấm."),
-        mo.hstack([mode_pick, shot_pick, seed_in]), clip_btn,
-        mo.md("\n".join(_rows)), mo.hstack(_vids, wrap=True) if _vids else mo.md(""),
-        mo.md("Khi xem, để ý: nét tranh có còn (hay thành phim 3D/ảnh thật), mặt và tay có méo không, chuyển động có "
-              "tự nhiên và đúng câu chuyện không."),
+        mo.md("## 5. Clip chuyển động (Wan2.2-TI2V-5B, 1280×704, 24 khung/giây)\n\nBấm **5a** để thử 3 cảnh khó "
+              "(Thủy Tinh trong bão, lũ tràn đồng, Sơn Tinh nâng núi) và đo thời gian. Ưng chất lượng thì bấm **5b**; "
+              "mỗi lần bấm chạy tối đa số phút đã chọn, rồi bấm lại để làm tiếp. Clip xong được lưu ngay, không mất "
+              "khi ô bị dừng."),
+        mo.hstack([steps_pick, budget_in]), mo.hstack([test_btn, clips_btn]), mo.hstack([redo_in, redo_btn]),
+        mo.md(_msg), mo.md(_proj),
+        mo.md(f"Đã xong **{len(shots) - len(_left)}/{len(shots)}** cảnh. GPU: `{gpu_line()}`"),
+        mo.md("| Clip | Khung | Thời gian | VRAM đỉnh |\n|---|---|---|---|\n" + "\n".join(_rows)) if _rows else mo.md(""),
+        mo.hstack(_vids, wrap=True) if _vids else mo.md(""),
+        mo.md("Khi xem: nét tranh có còn là tranh vẽ (không thành phim 3D), mặt/tay/con vật có méo không, chuyển động "
+              "có đúng câu chuyện không. Cảnh nào hỏng thì gõ mã vào ô *Làm lại clip*."),
     ])
     return
 
 
 @app.cell
-def _(CLIPS, STILLS, WORK, mo):
-    # ---------------------------------------------------------------- 6. download everything
+def _(np):
+    # ---------------------------------------------------------------- sound synthesis (numpy only, own work)
+    SR = 48000
+
+    def _rng(seed):
+        return np.random.default_rng(seed)
+
+    def noise(n, seed, shape):
+        x = _rng(seed).standard_normal(n)
+        X = np.fft.rfft(x)
+        f = np.fft.rfftfreq(n, 1.0 / SR)
+        y = np.fft.irfft(X * shape(f), n)
+        return (y / (np.max(np.abs(y)) + 1e-9)).astype(np.float32)
+
+    def band(lo, hi, slope=2.0):
+        def g(f):
+            f = np.maximum(f, 1e-3)
+            return 1.0 / np.sqrt(1.0 + (lo / f) ** (2 * slope)) / np.sqrt(1.0 + (f / hi) ** (2 * slope))
+        return g
+
+    def pink_band(lo, hi):
+        b = band(lo, hi)
+        return lambda f: b(f) / np.sqrt(np.maximum(f, 20.0))
+
+    def lfo(n, rate_hz, seed, depth=0.5):
+        m = noise(n, seed, band(rate_hz / 4, rate_hz, 1.0))
+        m = (m - m.min()) / (m.max() - m.min() + 1e-9)
+        return (1.0 - depth + depth * m).astype(np.float32)
+
+    def env(n, attack, release):
+        a, r = min(int(attack * SR), n), int(release * SR)
+        e = np.ones(n, np.float32)
+        e[:a] = np.linspace(0, 1, a, dtype=np.float32) ** 2
+        r = min(r, n - a)
+        if r > 0:
+            e[-r:] *= np.linspace(1, 0, r, dtype=np.float32) ** 2
+        return e
+
+    def stereo(left, right=None):
+        return np.stack([left, left if right is None else right], axis=1).astype(np.float32)
+
+    def place(dst, src, at_s, gain=1.0, pan=0.0):
+        i = int(at_s * SR)
+        if i >= len(dst) or i < 0:
+            return
+        m = min(len(src), len(dst) - i)
+        if src.ndim == 1:
+            dst[i:i + m, 0] += src[:m] * gain * (1 - max(0.0, pan))
+            dst[i:i + m, 1] += src[:m] * gain * (1 + min(0.0, pan))
+        else:
+            dst[i:i + m] += src[:m] * gain
+
+    def lowpass(x, cut=1800.0):
+        X = np.fft.rfft(x, axis=0)
+        f = np.fft.rfftfreq(len(x), 1.0 / SR)
+        return np.fft.irfft(X / np.sqrt(1.0 + (f / cut) ** 8)[:, None], len(x), axis=0).astype(np.float32)
+
+    # ---- music
+    PENTA = [0, 3, 5, 7, 10]
+
+    def hz(root, step):
+        return root * 2.0 ** (step / 12.0)
+
+    def pluck(freq, seconds, seed, bright=0.5):
+        n = int(seconds * SR)
+        t = np.arange(n) / SR
+        ph = _rng(seed).uniform(0, 2 * np.pi, 6)
+        x = np.zeros(n)
+        for k in range(1, 6):
+            if freq * k > 1800:
+                break
+            x += (bright ** (k - 1)) / k * np.sin(2 * np.pi * freq * k * t + ph[k]) * np.exp(-t * (0.55 + 0.45 * k))
+        return (x * env(n, 0.006, min(1.0, seconds / 3))).astype(np.float32)
+
+    def flute(freq, seconds, seed, glide=0.0):
+        """Soft flute-like tone; glide > 0 bends into the note from below (like a monochord slide)."""
+        n = int(seconds * SR)
+        t = np.arange(n) / SR
+        bend = 1.0 - glide * np.exp(-t * 3.0)
+        vib = 1.0 + 0.0035 * np.sin(2 * np.pi * 4.6 * t) * np.clip(t / 1.2, 0, 1)
+        ph = 2 * np.pi * np.cumsum(freq * vib * bend) / SR
+        tone = np.sin(ph) + 0.18 * np.sin(2 * ph) + 0.05 * np.sin(3 * ph)
+        breath = noise(n, seed, band(freq * 1.2, min(1800.0, freq * 3), 1.0)) * 0.05
+        return ((tone + breath) * env(n, min(0.9, seconds / 3), min(1.6, seconds / 2))).astype(np.float32)
+
+    def drone(freqs, seconds, seed):
+        n = int(seconds * SR)
+        t = np.arange(n) / SR
+        x = np.zeros(n, np.float32)
+        for k, f in enumerate(freqs):
+            for d in (-0.35, 0.0, 0.4):
+                x += (np.sin(2 * np.pi * (f + d) * t + k) * (0.5 + 0.5 * np.sin(2 * np.pi * (0.03 + 0.01 * k) * t + d))
+                      ).astype(np.float32) * (0.35, 1.0, 0.6)[k % 3]
+        return x * lfo(n, 0.1, seed, 0.3)
+
+    def low_drum(seconds=1.6, f0=62.0, seed=1):
+        n = int(seconds * SR)
+        t = np.arange(n) / SR
+        sweep = f0 * (1.0 + 0.9 * np.exp(-t * 28))
+        body = np.sin(2 * np.pi * np.cumsum(sweep) / SR) * np.exp(-t * 4.2)
+        skin = noise(n, seed, band(90, 900, 1.0)) * np.exp(-t * 30) * 0.5
+        return (body + skin).astype(np.float32)
+
+    # section -> root Hz, octave of the melody tones, colour, (min, max) seconds between tones, drum period (0=none)
+    SECTION_MUSIC = {1: (110.00, 1, "flute", (7.0, 11.0), 3.2), 2: (146.83, 1, "flute", (5.5, 9.0), 0.0),
+                     3: (164.81, 1, "pluck", (3.0, 5.0), 0.0), 4: (110.00, 1, "flute", (6.0, 9.0), 1.6),
+                     5: (130.81, 2, "pluck", (6.0, 10.0), 0.0), 6: (174.61, 1, "pluck", (4.0, 7.0), 0.0),
+                     7: (146.83, 0, "flute", (7.0, 11.0), 3.6)}
+
+    def music_bed(section, seconds):
+        root, octave, colour, (g_lo, g_hi), drum = SECTION_MUSIC[section]
+        r = _rng(1000 + section)
+        n = int(seconds * SR)
+        out = np.zeros((n, 2), np.float32)
+        d = drone([root / 2, root, root * 1.5], seconds, 2000 + section)
+        out += stereo(d, np.roll(d, 480)) * (0.42 if drum else 0.34)
+        t, last = 2.0, None
+        while t < seconds - 4:
+            step = int(r.choice([x for x in PENTA if x != last]))
+            last = step
+            f = hz(root * 2 ** octave, step)
+            if colour == "flute":
+                place(out, flute(f, float(r.uniform(4.5, 7.0)), int(r.integers(1, 10**6)), glide=0.03), t, 0.20,
+                      float(r.uniform(-0.25, 0.25)))
+            else:
+                place(out, pluck(f, 6.0, int(r.integers(1, 10**6)), 0.45), t, 0.42, float(r.uniform(-0.3, 0.3)))
+            t += float(r.uniform(g_lo, g_hi))
+        if drum:
+            t, k = 0.5, 0
+            while t < seconds - 2:
+                place(out, low_drum(1.6, 58.0, 30 + k), t, (0.36 if k % 2 == 0 else 0.22) * (1.15 if drum < 2 else 0.8))
+                t += drum
+                k += 1
+        return lowpass(out) * env(n, 2.0, 2.0)[:, None]
+
+    # ---- ambience and effects
+    def ambience_bed(seconds, rainy, seed):
+        n = int(seconds * SR)
+        out = []
+        for ch in (0, 1):
+            river = noise(n, seed + ch, pink_band(60, 900)) * lfo(n, 0.25, seed + 10 + ch, 0.35)
+            wind = noise(n, seed + 20 + ch, band(350, 2600, 1.0)) * lfo(n, 0.12, seed + 30 + ch, 0.8) ** 2
+            x = 0.9 * river + 0.35 * wind
+            if rainy:
+                x = x + 0.75 * noise(n, seed + 40 + ch, pink_band(900, 6500)) * lfo(n, 0.5, seed + 50 + ch, 0.3)
+            out.append(x)
+        return stereo(out[0], out[1]) * env(n, 1.5, 1.5)[:, None]
+
+    def thunder(seconds=4.5, seed=7, distant=False):
+        n = int(seconds * SR)
+        t = np.arange(n) / SR
+        out = []
+        for ch in (0, 1):
+            x = noise(n, seed + ch, pink_band(35, 320 if distant else 420))
+            x = x * np.exp(-t * (0.9 if distant else 1.1)) * (1.0 + 0.6 * np.sin(2 * np.pi * 1.7 * t + ch) * np.exp(-t * 0.7))
+            if not distant:
+                x = x + noise(n, seed + 10 + ch, band(180, 3200, 1.0)) * np.exp(-t * 9.0) * 0.55
+            out.append(x * env(n, 0.15 if distant else 0.01, 0.8))
+        return stereo(out[0], out[1])
+
+    def rain(seconds=4.0, seed=21):
+        n = int(seconds * SR)
+        out = []
+        for ch in (0, 1):
+            hiss = noise(n, seed + ch, pink_band(900, 6500)) * lfo(n, 2.0, seed + 5 + ch, 0.25)
+            patter = noise(n, seed + 9 + ch, band(400, 2400, 1.0)) * lfo(n, 6.0, seed + 12 + ch, 0.6) ** 2
+            out.append((0.7 * hiss + 0.5 * patter) * env(n, seconds * 0.3, seconds * 0.5))
+        return stereo(out[0], out[1])
+
+    def wind(seconds=4.0, seed=31):
+        n = int(seconds * SR)
+        t = np.arange(n) / SR
+        out = []
+        for ch in (0, 1):
+            a = noise(n, seed + ch, band(250, 900, 1.5))
+            b = noise(n, seed + 3 + ch, band(700, 2400, 1.5))
+            sweep = 0.5 - 0.5 * np.cos(2 * np.pi * t / seconds)
+            out.append(((1 - sweep) * a + sweep * b) * sweep ** 1.5)
+        return stereo(out[0], out[1])
+
+    def water(seconds=4.0, seed=41, receding=False):
+        n = int(seconds * SR)
+        t = np.arange(n) / SR
+        out = []
+        for ch in (0, 1):
+            low = noise(n, seed + ch, pink_band(40, 500)) * lfo(n, 1.2, seed + 4 + ch, 0.5)
+            wash = noise(n, seed + 8 + ch, band(600, 5000, 1.0)) * lfo(n, 0.9, seed + 11 + ch, 0.8) ** 2
+            shape = np.exp(-t * 0.8) if receding else np.sin(np.pi * np.clip(t / seconds, 0, 1)) ** 1.3
+            out.append((low + 0.45 * wash) * shape * env(n, 0.3, 0.8))
+        return stereo(out[0], out[1])
+
+    def bronze_drum(seconds=3.0, seed=51, hits=(0.0,)):
+        n = int(seconds * SR)
+        out = np.zeros((n, 2), np.float32)
+        one_n = int(2.6 * SR)
+        t = np.arange(one_n) / SR
+        parts = [(98.0, 0.7, 2.2), (151.0, 0.7, 2.8), (233.0, 0.6, 3.4), (347.0, 0.45, 4.2), (512.0, 0.3, 5.5),
+                 (771.0, 0.15, 7.0)]
+        one = sum(a * np.sin(2 * np.pi * f * t + i) * np.exp(-t * d) for i, (f, a, d) in enumerate(parts))
+        one = one + noise(one_n, seed, band(80, 1500, 1.0)) * np.exp(-t * 40) * 0.6
+        one = (one * env(one_n, 0.001, 0.3)).astype(np.float32)
+        for k, h in enumerate(hits):
+            place(out, one, h, 1.0 if k == 0 else 0.75, 0.15 * (-1) ** k)
+        return out
+
+    def swell(seconds=2.6, root=146.83, seed=61):
+        n = int(seconds * SR)
+        t = np.arange(n) / SR
+        x = np.zeros(n, np.float32)
+        for k, (st, a) in enumerate([(0, 0.6), (7, 0.8), (12, 0.7), (19, 0.35)]):
+            f = hz(root, st)
+            x += (a * (np.sin(2 * np.pi * f * t) + 0.3 * np.sin(2 * np.pi * (f * 2.003) * t + k))).astype(np.float32)
+        x += noise(n, seed, band(2500, 8000, 1.0)) * 0.10
+        y = x * np.sin(np.pi * np.clip(t / seconds, 0, 1) ** 0.8) ** 2
+        return stereo(y, np.roll(y, 300))
+
+    def mixdown(*parts):
+        n = max(int(at * SR) + len(x) for x, at, g in parts)
+        out = np.zeros((n, 2), np.float32)
+        for x, at, g in parts:
+            i = int(at * SR)
+            out[i:i + len(x)] += x * g
+        return out
+
+    def _peak(x, p=0.9):
+        return (x / (np.max(np.abs(x)) + 1e-9) * p).astype(np.float32)
+
+    # name -> (builder, gain dB relative to the effects bus, offset s)
+    SFX = {
+        "thunder_close": (lambda: _peak(thunder(4.5, 7)), 0.0, 0.05),
+        "thunder_distant": (lambda: _peak(thunder(4.0, 17, distant=True)), -3.0, 0.05),
+        "thunder_rain": (lambda: _peak(mixdown((thunder(4.5, 27), 0.0, 1.0), (rain(4.5, 23), 0.4, 0.45))), -1.0, 0.0),
+        "rain_burst": (lambda: _peak(rain(3.5, 21)), -5.0, 0.0),
+        "wind_rain": (lambda: _peak(mixdown((wind(3.5, 31), 0.0, 1.0), (rain(3.5, 25), 0.3, 0.35))), -3.0, 0.0),
+        "flood_surge": (lambda: _peak(water(3.5, 41)), -2.0, 0.0),
+        "water_recede": (lambda: _peak(water(3.5, 45, receding=True)), -4.0, 0.0),
+        "bronze_drum": (lambda: _peak(bronze_drum(3.0, 51)), -1.0, 0.1),
+        "drums_distant": (lambda: _peak(bronze_drum(4.2, 53, hits=(0.0, 0.7, 1.4))), -5.0, 0.0),
+        "rumble": (lambda: _peak(lowpass(thunder(4.0, 71, distant=True), 400.0)), -2.0, 0.0),
+        "swell_title": (lambda: _peak(swell(3.4, 146.83, 61)), -6.0, 0.0),
+        "swell_short": (lambda: _peak(swell(1.9, 146.83, 63)), -8.0, 0.0),
+        "swell_low": (lambda: _peak(swell(2.2, 110.0, 65)), -8.0, -0.4),
+    }
+    return SFX, SR, ambience_bed, music_bed, stereo
+
+
+@app.cell
+def _(AUDIO, FFMPEG, LINES, MUSIC_UPLOAD, SFX, SR, ambience_bed, json, loudness, music_bed, np, run_ffmpeg, sf,
+      shots, stereo, subprocess):
+    # ---------------------------------------------------------------- mixing functions
+    def _read_any(path, seconds):
+        """Decode an uploaded music file to 48 kHz stereo float32 and loop it to `seconds`."""
+        r = subprocess.run([FFMPEG, "-v", "error", "-i", str(path), "-f", "f32le", "-ac", "2", "-ar", str(SR), "-"],
+                           capture_output=True)
+        x = np.frombuffer(r.stdout, np.float32).reshape(-1, 2)
+        if len(x) == 0:
+            raise RuntimeError(f"could not decode {path.name}")
+        n = int(seconds * SR)
+        reps = int(np.ceil(n / len(x)))
+        return np.tile(x, (reps, 1))[:n].copy()
+
+    def _section_spans(narration):
+        tl = narration["timeline"]
+        spans, total = [], narration["total_s"]
+        for sec in sorted({ln["sec"] for ln in LINES}):
+            idx = [i for i, ln in enumerate(LINES) if ln["sec"] == sec]
+            a = 0.0 if idx[0] == 0 else tl[idx[0]]["start"] - 0.8
+            b = total if idx[-1] == len(LINES) - 1 else tl[idx[-1] + 1]["start"] - 0.8
+            spans.append((sec, a, b))
+        return spans
+
+    def _fade(x, sec_in, sec_out):
+        n = len(x)
+        e = np.ones(n, np.float32)
+        a, b = min(n, int(sec_in * SR)), min(n, int(sec_out * SR))
+        if a:
+            e[:a] = np.linspace(0, 1, a)
+        if b:
+            e[-b:] *= np.linspace(1, 0, b)
+        return x * e[:, None]
+
+    def _lufs(x, name):
+        p = AUDIO / f"_{name}.wav"
+        sf.write(p, np.clip(x, -1, 1), SR, subtype="FLOAT")
+        return loudness(p)["I"]
+
+    def build_mix(narration):
+        total = narration["total_s"]
+        n = int(np.ceil(total * SR))
+        voice = sf.read(narration["wav"], dtype="float32")[0]
+        voice = np.pad(voice, (0, max(0, n - len(voice))))[:n]
+        v2 = stereo(voice)
+        spans = _section_spans(narration)
+        uploads = sorted([p for p in MUSIC_UPLOAD.iterdir() if p.suffix.lower() in (".wav", ".mp3", ".flac", ".ogg",
+                                                                                     ".m4a")])
+        by_sec = {int(p.stem[3:]): p for p in uploads if p.stem.lower().startswith("sec") and p.stem[3:].isdigit()}
+        music = np.zeros((n, 2), np.float32)
+        amb = np.zeros((n, 2), np.float32)
+        music_src = "tự tổng hợp"
+        if uploads and not by_sec:          # one file for the whole episode
+            music = _fade(_read_any(uploads[0], total), 2.0, 4.0)
+            music_src = f"file tải lên: {uploads[0].name}"
+        for sec, a, b in spans:
+            seg_n = int((b - a + 2.0) * SR)
+            i0 = int(max(0.0, a - 1.0) * SR)
+            if not (uploads and not by_sec):
+                bed = _read_any(by_sec[sec], b - a + 2.0) if sec in by_sec else music_bed(sec, b - a + 2.0)
+                bed = _fade(bed[:seg_n], 2.0, 2.0)
+                m = min(seg_n, n - i0)
+                music[i0:i0 + m] += bed[:m]
+                if sec in by_sec:
+                    music_src = "file tải lên theo phần"
+            rainy = sec in (1, 4, 7)
+            amb_seg = ambience_bed(b - a + 2.0, rainy, 300 + sec * 7)[:seg_n]
+            m = min(seg_n, n - i0)
+            amb[i0:i0 + m] += amb_seg[:m]
+        # effects at the start of their lines; a title swell on the title card
+        fx = np.zeros((n, 2), np.float32)
+        placed = []
+        tl = narration["timeline"]
+        last_at = -9.0
+        for i, ln in enumerate(LINES):
+            for name in ln["sfx"]:
+                build, gain_db, off = SFX[name]
+                at = (0.15 if i == 0 else tl[i]["start"] + off)
+                if name.startswith("swell_title"):
+                    at = tl[i]["end"] + 0.1
+                if name.startswith("swell_low") or name.startswith("swell_short"):
+                    at = max(0.0, tl[i]["start"] - 0.9)
+                if at - last_at < 1.2 and not name.startswith("swell"):
+                    at = last_at + 1.2
+                x = build() * 10 ** (gain_db / 20)
+                i0 = int(at * SR)
+                m = max(0, min(len(x), n - i0))
+                fx[i0:i0 + m] += x[:m]
+                placed.append((round(at, 2), name))
+                last_at = at
+        # levels relative to the voice (EBU R128): music 20 LU under, ambience 31 LU under, effects 9 LU under
+        lv = _lufs(v2, "voice")
+        music *= 10 ** ((lv - 20.0 - _lufs(music, "music")) / 20)
+        amb *= 10 ** ((lv - 31.0 - _lufs(amb, "amb")) / 20)
+        fx *= 10 ** ((lv - 9.0 - _lufs(fx, "fx")) / 20)
+        # ducking: music and ambience dip 7 dB while the voice speaks (80 ms attack, 600 ms release)
+        hop = int(0.01 * SR)
+        e = np.sqrt(np.convolve(voice ** 2, np.ones(hop * 3) / (hop * 3), mode="same"))[::hop]
+        active = (e > 10 ** (-38 / 20)).astype(np.float32)
+        g = np.ones_like(active)
+        cur = 1.0
+        duck = 10 ** (-7 / 20)
+        for k, a_ in enumerate(active):
+            target = duck if a_ else 1.0
+            coef = 0.12 if target < cur else 0.016
+            cur = cur + (target - cur) * coef
+            g[k] = cur
+        g = np.interp(np.arange(n) / hop, np.arange(len(g)), g).astype(np.float32)[:, None]
+        mix = v2 + (music + amb) * g + fx
+        mix_path = AUDIO / "mix_float.wav"
+        sf.write(mix_path, mix, SR, subtype="FLOAT")
+        m = loudness(mix_path)
+        dst = AUDIO / "mix.wav"
+        af = (f"loudnorm=I=-14:TP=-1.5:LRA=11:measured_I={m['I']}:measured_TP={m['TP']}:measured_LRA={m['LRA']}:"
+              f"measured_thresh={m['thresh']}:offset={m['offset']}:linear=true,"
+              "aresample=192000,alimiter=limit=0.79:attack=1:release=60:level=false,aresample=48000")
+        run_ffmpeg(["-i", mix_path, "-af", af, "-ar", SR, "-ac", 2, "-c:a", "pcm_s24le", dst])
+        after = loudness(dst)
+        info = {"mix": str(dst), "loudness": after, "music": music_src, "sfx": placed,
+                "voice_lufs": lv, "sections": spans}
+        (AUDIO / "mix.json").write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
+        return info
+
+    _ = shots
+    return (build_mix,)
+
+
+@app.cell
+def _(AUDIO, MUSIC_UPLOAD, build_mix, error_report, mo, narration, read_json, sound_btn):
+    # ---------------------------------------------------------------- 6. sound
+    mo.stop(narration is None, mo.md("## 6. Âm thanh\n\n_Làm bước 1 trước._"))
+    mix_info = None
+    if sound_btn.value:
+        try:
+            with mo.status.spinner(title="Đang tổng hợp nhạc, tiếng môi trường, hiệu ứng và trộn..."):
+                mix_info = build_mix(narration)
+        except Exception:
+            mo.stop(True, error_report("sound"))
+    elif (AUDIO / "mix.json").exists():
+        mix_info = read_json(AUDIO / "mix.json", None)
+    if mix_info:
+        _l = mix_info["loudness"]
+        _out = mo.vstack([
+            mo.md(f"Trộn xong: **{_l['I']:.1f} LUFS**, đỉnh thật **{_l['TP']:.1f} dBTP**, LRA {_l['LRA']:.1f}. "
+                  f"Nhạc: {mix_info['music']}. {len(mix_info['sfx'])} hiệu ứng."),
+            mo.audio(src=open(mix_info["mix"], "rb").read()),
+        ])
+    else:
+        _out = mo.md("_Chưa trộn._")
+    mo.vstack([
+        mo.md("## 6. Âm thanh\n\nNhạc nền mỗi phần, tiếng sông/mưa, trống đồng, sấm, lũ… được tổng hợp bằng code "
+              "(không bản quyền bên thứ ba). Nhạc tự tổng hợp nghe đơn giản; muốn nhạc hay hơn thì tải nhạc của bạn "
+              f"vào `{MUSIC_UPLOAD.name}/`: một file cho cả tập, hoặc `sec1.mp3` … `sec7.mp3` cho từng phần (nhạc "
+              "từ YouTube Audio Library được phép dùng trong video bật kiếm tiền). Giọng đọc luôn rõ: nhạc tự hạ "
+              "7 dB khi có lời."),
+        sound_btn, _out,
+    ])
+    return (mix_info,)
+
+
+@app.cell
+def _(AI_DISCLOSURE, CLIP_FPS, CRF, FFMPEG, FONT_BOLD, FONT_SUB, FONT_TITLE, FPS, Image, ImageDraw, ImageEnhance,
+      ImageFilter, ImageFont, LINES, OUT, PUNCT, SECTION_NAMES, SOURCES, SUBTITLE, TITLE, TITLE_AFTER_LINE, VID_H,
+      VID_W, VIDEO_TITLE, cv2, json, np, read_frames, run_ffmpeg, subprocess):
+    # ---------------------------------------------------------------- subtitles, title, thumbnail, render functions
+    import re as _re
+
+    def build_cues(narration):
+        cues = []
+        for ln, s in zip(LINES, narration["timeline"]):
+            text = ln["text"]
+            clauses = [c for c in _re.findall(r"[^,.:;!?]+[,.:;!?]*\s*", text) if c.strip()]
+            if len(s["marks"]) == len(clauses):
+                ends = [t for _, t in s["marks"][:-1]] + [s["end"]]
+            else:
+                tot, acc, ends = sum(map(len, clauses)), 0, []
+                for c in clauses:
+                    acc += len(c)
+                    ends.append(s["start"] + (s["end"] - s["start"]) * acc / tot)
+            ends[-1] = s["end"]
+            starts, n = [s["start"]] + ends[:-1], len(clauses)
+
+            def cost(i, j, clauses=clauses, starts=starts, ends=ends, n=n):
+                t = "".join(clauses[i:j]).strip()
+                if len(t) > 84 and j - i > 1:
+                    return float("inf")
+                c = (len(t) / 60.0) ** 2 + 0.35
+                if j < n and t[-1:] not in ".!?:;":
+                    c += 0.8
+                if ends[j - 1] - starts[i] < 0.9:
+                    c += 4.0
+                return c
+
+            best, back = [0.0] + [float("inf")] * n, [0] * (n + 1)
+            for j in range(1, n + 1):
+                for i in range(j):
+                    c = best[i] + cost(i, j)
+                    if c < best[j]:
+                        best[j], back[j] = c, i
+            groups, j = [], n
+            while j > 0:
+                groups.append(("".join(clauses[back[j]:j]).strip(), starts[back[j]], ends[j - 1]))
+                j = back[j]
+            cues += [{"text": t, "start": a, "end": b + 0.25} for t, a, b in reversed(groups)]
+        for a, b in zip(cues, cues[1:]):
+            a["end"] = min(a["end"], b["start"] - 0.04)
+        return cues
+
+    def write_srt(cues, path):
+        def ts(t):
+            ms = int(round(t * 1000))
+            return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+        path.write_text("\n".join(f"{i}\n{ts(c['start'])} --> {ts(c['end'])}\n{c['text']}\n"
+                                  for i, c in enumerate(cues, 1)), encoding="utf-8")
+
+    def _fit(d, path, text, size, max_w):
+        while size > 12 and d.textlength(text, font=ImageFont.truetype(path, size)) > max_w:
+            size -= 2
+        return ImageFont.truetype(path, size)
+
+    def title_overlay():
+        """RGBA title card drawn over the moving picture (darkened band, title, red rule, subtitle)."""
+        w, h = VID_W, VID_H
+        im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        d = ImageDraw.Draw(im)
+        band = np.zeros((h, w), np.float32)
+        yy = np.abs(np.arange(h) - h * 0.45) / (h * 0.28)
+        band[:] = np.clip(1.0 - yy, 0, 1)[:, None] ** 1.5 * 150
+        im.putalpha(Image.fromarray(band.astype(np.uint8)))
+        ft = _fit(d, FONT_TITLE, TITLE, round(h * 0.11), w * 0.84)
+        fs = _fit(d, FONT_SUB, SUBTITLE, round(h * 0.05), w * 0.8)
+        cy = h * 0.46
+        d.text((w / 2, cy - h * 0.03), TITLE, font=ft, fill=(240, 230, 210, 255), anchor="ms",
+               stroke_width=2, stroke_fill=(20, 16, 12, 200))
+        d.line(((w - w * 0.12) / 2, cy + h * 0.02, (w + w * 0.12) / 2, cy + h * 0.02), fill=(196, 62, 42, 255),
+               width=max(2, round(h * 0.004)))
+        d.text((w / 2, cy + h * 0.10), SUBTITLE, font=fs, fill=(222, 212, 192, 255), anchor="ms",
+               stroke_width=1, stroke_fill=(20, 16, 12, 200))
+        a = np.asarray(im).astype(np.float32) / 255.0
+        return a[..., :3] * 255.0, a[..., 3:4]
+
+    def make_thumbnail(still_file, path, line1="THE GOD WHO", line2="LOST A BRIDE"):
+        bg = Image.open(still_file).convert("RGB").resize((1280, 720), Image.LANCZOS)
+        bg = ImageEnhance.Contrast(ImageEnhance.Color(bg).enhance(1.25)).enhance(1.15)
+        shade = Image.new("L", (1280, 720), 0)
+        sd = ImageDraw.Draw(shade)
+        for x in range(1280):
+            sd.line([(x, 0), (x, 720)], fill=int(max(0, 200 - x * 0.28)))
+        bg = Image.composite(Image.new("RGB", (1280, 720), (8, 10, 16)), bg, shade.filter(ImageFilter.GaussianBlur(8)))
+        d = ImageDraw.Draw(bg)
+        f1 = _fit(d, FONT_BOLD, line1, 118, 640)
+        f2 = _fit(d, FONT_BOLD, line2, 118, 640)
+        d.text((52, 250), line1, font=f1, fill=(245, 238, 222), stroke_width=6, stroke_fill=(10, 10, 14))
+        d.text((52, 380), line2, font=f2, fill=(232, 74, 52), stroke_width=6, stroke_fill=(10, 10, 14))
+        bg.save(path, "JPEG", quality=92)
+
+    def _fit_frame(f):
+        """1280x704 clip frame -> 1920x1080: scale by height, crop the sides, light sharpening."""
+        h, w = f.shape[:2]
+        s = VID_H / h
+        nw = int(round(w * s))
+        g = cv2.resize(f, (nw, VID_H), interpolation=cv2.INTER_LANCZOS4)
+        x0 = max(0, (nw - VID_W) // 2)
+        g = g[:, x0:x0 + VID_W]
+        if g.shape[1] < VID_W:
+            g = cv2.resize(g, (VID_W, VID_H), interpolation=cv2.INTER_LANCZOS4)
+        blur = cv2.GaussianBlur(g, (0, 0), 1.2)
+        return cv2.addWeighted(g, 1.25, blur, -0.25, 0)
+
+    def _still_motion(still_file, n):
+        """Fallback when a clip is missing: slow push-in on the start frame (reported as a FAIL)."""
+        img = np.asarray(Image.open(still_file).convert("RGB"))
+        h, w = img.shape[:2]
+        out = []
+        for i in range(n):
+            z = 1.0 + 0.06 * i / max(1, n - 1)
+            cw, ch = int(w / z), int(h / z)
+            x0, y0 = (w - cw) // 2, (h - ch) // 2
+            out.append(cv2.resize(img[y0:y0 + ch, x0:x0 + cw], (VID_W, VID_H), interpolation=cv2.INTER_LANCZOS4))
+        return out
+
+    def shot_frames(s, part_files, still_file):
+        """Frames for one shot at FPS: clips joined (later parts drop their first frame), retimed 24 -> FPS."""
+        if not all(p.exists() for p in part_files):
+            return _still_motion(still_file, s["need"]), False
+        src = []
+        for k, p in enumerate(part_files):
+            fr = read_frames(p)
+            src += fr if k == 0 else fr[1:]
+        idx = [min(len(src) - 1, int(round(i * CLIP_FPS / FPS))) for i in range(s["need"])]
+        return [_fit_frame(src[i]) for i in idx], True
+
+    def render(shots, narration, part_files_of, still_file_of, mix_path, out_path):
+        enc = subprocess.Popen(
+            [FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
+             "-s", f"{VID_W}x{VID_H}", "-r", str(FPS), "-i", "-", "-an", "-c:v", "libx264", "-preset", "slow",
+             "-crf", str(CRF), "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709",
+             "-color_trc", "bt709", str(out_path.with_suffix(".video.mp4"))],
+            stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+        total_frames = int(round(narration["total_s"] * FPS))
+        t_rgb, t_a = title_overlay()
+        tl = narration["timeline"]
+        t_in = tl[TITLE_AFTER_LINE - 1]["end"] + 0.15
+        t_out = tl[TITLE_AFTER_LINE]["start"] - 0.35
+        written, moving, carry = 0, 0, []
+        try:
+            for i, s in enumerate(shots):
+                frames, ok = shot_frames(s, part_files_of(s), still_file_of(s))
+                moving += ok
+                body = frames[:s["frames"]]
+                xf = len(carry)
+                for k, f in enumerate(body):
+                    if k < xf:            # dissolve from the previous shot's extra frames
+                        a = (k + 1) / (xf + 1)
+                        f = (carry[k].astype(np.float32) * (1 - a) + f.astype(np.float32) * a).astype(np.uint8)
+                    t = (written + 0.5) / FPS
+                    if t_in - 0.6 < t < t_out + 0.6:
+                        a = min(1.0, (t - (t_in - 0.6)) / 0.6, ((t_out + 0.6) - t) / 0.6)
+                        f = (f.astype(np.float32) * (1 - t_a * a) + t_rgb * t_a * a).astype(np.uint8)
+                    fade = min(1.0, t / 1.2, max(0.0, (narration["total_s"] - t) / 2.2))
+                    if fade < 1.0:
+                        f = (f.astype(np.float32) * fade).astype(np.uint8)
+                    enc.stdin.write(np.ascontiguousarray(f).tobytes())
+                    written += 1
+                nxt = int(round(shots[i + 1]["xfade_in"] * FPS)) if i + 1 < len(shots) else 0
+                carry = frames[s["frames"]:s["frames"] + nxt]
+                if len(carry) < nxt:
+                    carry = carry + [frames[-1]] * (nxt - len(carry))
+            while written < total_frames:
+                enc.stdin.write(np.zeros((VID_H, VID_W, 3), np.uint8).tobytes())
+                written += 1
+            enc.stdin.close()
+            if enc.wait() != 0:
+                raise RuntimeError("x264 failed: " + enc.stderr.read().decode("utf-8", "replace")[-2000:])
+        finally:
+            if enc.poll() is None:
+                enc.kill()
+        video = out_path.with_suffix(".video.mp4")
+        run_ffmpeg(["-i", video, "-i", mix_path, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac",
+                    "-b:a", "256k", "-ar", 48000, "-shortest", "-movflags", "+faststart",
+                    "-metadata", f"title={VIDEO_TITLE}", "-metadata", f"comment={AI_DISCLOSURE}", out_path])
+        video.unlink(missing_ok=True)
+        return {"frames": written, "moving_shots": moving, "shots": len(shots)}
+
+    def chapters(narration):
+        tl = narration["timeline"]
+        out, seen = [], set()
+        for ln, s in zip(LINES, tl):
+            if ln["sec"] not in seen:
+                seen.add(ln["sec"])
+                t = 0 if not out else max(0, int(s["start"] - 0.8))
+                out.append(f"{t // 60}:{t % 60:02d} {SECTION_NAMES[ln['sec']]}")
+        return out
+
+    def youtube_notes(narration, path, checks_ok):
+        hook = " ".join(ln["text"] for ln in LINES[:3])
+        text = f"""# YouTube upload notes - A001
+
+    Status of the automatic checks: {"all passed" if checks_ok else "SOME FAILED - fix before uploading"}.
+
+    ## Title (pick one, under 70 characters is best)
+    - {VIDEO_TITLE}
+    - The Flood God Who Lost a Bride | Vietnam's Oldest Legend
+    - Why Vietnam Beats Drums Against the Flood: Sơn Tinh vs Thủy Tinh
+
+    ## Description
+    {hook}
+
+    The legend of Sơn Tinh, spirit of the mountain, and Thủy Tinh, lord of the waters: two gods, one princess,
+    an impossible bride price, and a war that the people of the Red River delta say comes back every year.
+
+    Chapters
+    {chr(10).join(chapters(narration))}
+
+    Sources
+    {chr(10).join("- " + s for s in SOURCES)}
+
+    About this video
+    {AI_DISCLOSURE}
+
+    ## Tags
+    Vietnamese legend, Son Tinh Thuy Tinh, Vietnamese mythology, Red River, Hung kings, folklore, mythology explained,
+    Southeast Asian myths, flood myth, Vietnam history
+
+    ## Upload settings to choose yourself
+    - Subtitles: upload `final_sontinh_v2.en.srt` as English (not auto-generated).
+    - Thumbnail: `thumbnail.jpg` (1280x720).
+    - Altered or synthetic content: YouTube asks for this when AI content looks realistic. This video is a clearly
+      stylized painting; read YouTube's current rule and decide. Saying "yes" does not limit monetization.
+    - Audience ("made for kids"): your decision; it changes comments and ads.
+    - Before publishing: a person must check the facts (dates 1108 and 1248, the temple on Mount Ba Vì, what the
+      old text says) and should rewrite parts of the script in their own words.
+    """
+        path.write_text(text.replace("\n    ", "\n"), encoding="utf-8")
+
+    _ = (OUT, PUNCT, json)
+    return build_cues, make_thumbnail, render, write_srt, youtube_notes
+
+
+@app.cell
+def _(FFMPEG, FPS, OUT, error_report, json, loudness, make_thumbnail, mix_info, mo, narration, read_json, render,
+      render_btn, run_ffmpeg, shot_parts_on_disk, shots, steps_pick, still_path, subprocess, time, build_cues,
+      write_srt, youtube_notes):
+    # ---------------------------------------------------------------- 7. final render + checks
+    mo.stop(narration is None or mix_info is None, mo.md("## 7. Dựng video cuối\n\n_Làm bước 1 và 6 trước._"))
+    _by = {s["id"]: s for s in shots}
+    _steps = int(steps_pick.value)
+    final = OUT / "final_sontinh_v2_clean.mp4"
+    srt = OUT / "final_sontinh_v2.en.srt"
+    thumb_path = OUT / "thumbnail.jpg"
+    notes = OUT / "youtube_upload.md"
+    report = None
+
+    def _parts(s):
+        return shot_parts_on_disk(s, still_path(_by, s["still_id"]), _steps)
+
+    def _still(s):
+        return still_path(_by, s["still_id"])
+
+    def _checks(info):
+        rows = []
+
+        def add(name, ok, detail):
+            rows.append((name, ok, detail))
+
+        probe = subprocess.run([FFMPEG, "-hide_banner", "-i", str(final)], capture_output=True, text=True).stderr
+        add("Hình 1920×1080, 24 fps, H.264", "1920x1080" in probe and "h264" in probe and " 24 fps" in probe,
+            "; ".join(l.strip() for l in probe.splitlines() if "Stream" in l)[:220])
+        add("Tiếng AAC stereo 48 kHz", "aac" in probe and "48000 Hz" in probe and "stereo" in probe, "")
+        add("Mọi cảnh đều là clip chuyển động thật", info["moving_shots"] == info["shots"],
+            f"{info['moving_shots']}/{info['shots']} cảnh có clip; cảnh thiếu clip đang dùng tranh lướt")
+        add("Đủ khung hình", info["frames"] == int(round(narration["total_s"] * FPS)), f"{info['frames']} khung")
+        l = loudness(final)
+        add("Độ to −14 LUFS (±0,5)", abs(l["I"] + 14.0) <= 0.5, f"{l['I']:.1f} LUFS")
+        add("Đỉnh thật ≤ −1,0 dBTP", l["TP"] <= -1.0, f"{l['TP']:.1f} dBTP")
+        err = run_ffmpeg(["-i", final, "-vf", "blackdetect=d=0.6:pix_th=0.08", "-an", "-f", "null", "-"])
+        blacks = [x for x in err.splitlines() if "black_start" in x]
+        inner = [b for b in blacks if 1.5 < float(b.split("black_start:")[1].split()[0]) < narration["total_s"] - 3]
+        add("Không có đoạn đen giữa video", not inner, f"{len(inner)} đoạn" if inner else "")
+        err = run_ffmpeg(["-i", final, "-vf", "freezedetect=n=0.002:d=3", "-an", "-f", "null", "-"])
+        fr = [x for x in err.splitlines() if "freeze_start" in x]
+        add("Không có hình đứng yên quá 3 giây", not fr, f"{len(fr)} đoạn" if fr else "")
+        cues = build_cues(narration)
+        ok_cues = all(c["end"] > c["start"] and len(c["text"]) <= 84 for c in cues) and all(
+            a["end"] <= b["start"] for a, b in zip(cues, cues[1:]))
+        add("Phụ đề hợp lệ (thứ tự, ≤ 84 ký tự/dòng)", ok_cues, f"{len(cues)} dòng")
+        add("Có ghi chú AI trong metadata", "comment" in probe.lower(), "")
+        return rows, l
+
+    if render_btn.value:
+        try:
+            _t0 = time.perf_counter()
+            with mo.status.spinner(title="Đang dựng video 1080p (vài phút)..."):
+                _info = render(shots, narration, _parts, _still, mix_info["mix"], final)
+                write_srt(build_cues(narration), srt)
+                make_thumbnail(_still(_by["L08"]), thumb_path)
+                _rows, _loud = _checks(_info)
+                _all = all(ok for _, ok, _ in _rows)
+                youtube_notes(narration, notes, _all)
+                run_ffmpeg(["-i", final, "-vf", "scale=960:540:flags=lanczos", "-c:v", "libx264", "-preset", "fast",
+                            "-crf", 27, "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart",
+                            OUT / "preview_540p.mp4"])
+            report = {"rows": _rows, "all_ok": _all, "wall_s": round(time.perf_counter() - _t0),
+                      "size_mb": round(final.stat().st_size / 1e6, 1), "loudness": _loud}
+            (OUT / "checks.json").write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            mo.stop(True, error_report("render"))
+    elif (OUT / "checks.json").exists() and final.exists():
+        report = read_json(OUT / "checks.json", None)
+
+    if report:
+        _tbl = "| Kiểm tra | Kết quả | Chi tiết |\n|---|---|---|\n" + "\n".join(
+            f"| {n} | {'ĐẠT' if ok else '**KHÔNG ĐẠT**'} | {d} |" for n, ok, d in report["rows"])
+        _out = mo.vstack([
+            mo.md(f"### {'Tất cả kiểm tra đều đạt' if report['all_ok'] else 'Có mục chưa đạt: xem bảng'}\n\n"
+                  f"Video {report['size_mb']} MB, dựng trong {report['wall_s']} s.\n\n{_tbl}"),
+            mo.video(src=(OUT / "preview_540p.mp4").read_bytes(), controls=True, width=860)
+            if (OUT / "preview_540p.mp4").exists() else mo.md(""),
+        ])
+    else:
+        _out = mo.md("_Chưa dựng._")
+    mo.vstack([mo.md("## 7. Dựng video cuối\n\n1920×1080, 24 khung/giây, không đốt chữ (phụ đề nằm ở file .srt riêng "
+                     "để tải lên YouTube). Cảnh chưa có clip sẽ tạm dùng tranh lướt và bị báo **KHÔNG ĐẠT**."),
+               render_btn, _out])
+    return final, notes, srt, thumb_path
+
+
+@app.cell
+def _(CLIPS, OUT, STILLS, WORK, final, mo, notes, srt, thumb_path):
+    # ---------------------------------------------------------------- 8. downloads
     import io as _io
     import zipfile as _zf
 
     def _zip():
         buf = _io.BytesIO()
         with _zf.ZipFile(buf, "w", _zf.ZIP_STORED) as z:
-            for p in sorted(CLIPS.glob("*.mp4")) + sorted(STILLS.glob("*.png")):
-                z.write(p, f"{p.parent.name}/{p.name}")
-            for name in ("clips_log.jsonl", "last_error.txt"):
+            for p in [srt, thumb_path, notes, OUT / "checks.json"]:
+                if p.exists():
+                    z.write(p, p.name)
+            for p in sorted(STILLS.glob("*.png")):
+                z.write(p, f"stills/{p.name}")
+            for name in ("run_log.jsonl", "narration.json", "last_error.txt", "redraws.json", "clip_redo.json"):
                 if (WORK / name).exists():
                     z.write(WORK / name, name)
         return buf.getvalue()
 
-    _n = len(list(CLIPS.glob("*.mp4")))
-    mo.vstack([mo.md(f"## 6. Tải về\n\n{_n} clip trong `{CLIPS}`. File zip gồm clip, khung hình đầu và nhật ký "
-                     "thời gian (gửi file `clips_log.jsonl` lại để tính thời gian cho cả tập)."),
-               mo.download(data=_zip, filename="A001_clips_test.zip", label="Tải zip")])
+    def _zip_clips():
+        buf = _io.BytesIO()
+        with _zf.ZipFile(buf, "w", _zf.ZIP_STORED) as z:
+            for p in sorted(CLIPS.glob("*.mp4")):
+                if not p.name.endswith(".part.mp4"):
+                    z.write(p, f"clips/{p.name}")
+        return buf.getvalue()
+
+    _items = []
+    if final.exists():
+        _items.append(mo.download(data=lambda: final.read_bytes(), filename=final.name, mimetype="video/mp4",
+                                  label=f"Video cuối ({final.stat().st_size / 1e6:.0f} MB)"))
+    for _p, _m in ((srt, "text/plain"), (thumb_path, "image/jpeg"), (notes, "text/markdown")):
+        if _p.exists():
+            _items.append(mo.download(data=_p.read_bytes(), filename=_p.name, mimetype=_m, label=_p.name))
+    _items.append(mo.download(data=_zip, filename="A001_v2_stills_logs.zip", label="Tranh + nhật ký (zip)"))
+    _items.append(mo.download(data=_zip_clips, filename="A001_v2_clips.zip", label="Tất cả clip (zip)"))
+    mo.vstack([mo.md("## 8. Tải về\n\nTải video, phụ đề, ảnh bìa và ghi chú đăng YouTube về máy **trước khi tắt "
+                     "phiên** (file lớn hơn 1 GB bị xóa khi phiên kết thúc)."),
+               mo.hstack(_items, wrap=True)])
     return
 
 
