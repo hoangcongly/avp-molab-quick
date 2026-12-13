@@ -106,6 +106,16 @@ def _():
     CLIP_W, CLIP_H, CLIP_FPS, CLIP_MAX = 1280, 704, 24, 121
     FRAME_BUCKETS = (49, 73, 97, 121)
     GUIDANCE = 5.0
+    # Speed settings: (denoising steps, First Block Cache threshold (0 = off), share of steps that use CFG).
+    # First Block Cache skips the rest of the transformer on steps where the first block barely changed
+    # (diffusers FirstBlockCacheConfig; Wan is supported and the pipeline keeps separate caches for the
+    # conditional and unconditional passes). CFG doubles the work per step; after the given share of steps the
+    # picture is laid out and the unconditional pass is dropped.
+    SPEED_MODES = {
+        "Cân bằng: 40 bước + cache + CFG 60% (mặc định)": (40, 0.06, 0.6),
+        "Nhanh nhất: 30 bước + cache mạnh + CFG 50%": (30, 0.10, 0.5),
+        "Chất lượng cao nhất: 50 bước, không cache, CFG đủ (chậm)": (50, 0.0, 1.0),
+    }
     # final video
     VID_W, VID_H, FPS, CRF = 1920, 1080, 24, 17
     XFADE_S = 0.4                           # soft dissolve on calm lines; hard cuts elsewhere
@@ -146,7 +156,7 @@ def _():
                 "jpeg artifacts")
     return (AI_DISCLOSURE, AUDIO, CACHE, CLIPS, CLIP_FPS, CLIP_H, CLIP_MAX, CLIP_W, CRF, FPS, FRAME_BUCKETS,
             GAIN_DB, GUIDANCE, HF_CACHE, LEAD_IN_S, LEXICON, MODELS, MUSIC_UPLOAD, NEGATIVE, OUT, PUNCH_PRE_S,
-            SOURCES, SPEED, STILLS, STILL_H, STILL_STEPS, STILL_W, STYLE, SUBTITLE, TAIL_S, TITLE, UPLOAD, VID_H,
+            SOURCES, SPEED, SPEED_MODES, STILLS, STILL_H, STILL_STEPS, STILL_W, STYLE, SUBTITLE, TAIL_S, TITLE, UPLOAD, VID_H,
             VID_W, VIDEO_STYLE, VIDEO_TITLE, VOICE, VOICE_LANG, WORK, XFADE_S, os)
 
 
@@ -662,7 +672,7 @@ def _(WORK, cgroup_memory, gpu_line, mo, sh, sys):
 
 
 @app.cell
-def _(mo):
+def _(SPEED_MODES, mo):
     # ---------------------------------------------------------------- all buttons and inputs
     install_btn = mo.ui.run_button(label="(Dự phòng) Cài gói còn thiếu", kind="warn")
     narr_btn = mo.ui.run_button(label="1. Tạo giọng đọc", kind="success")
@@ -672,9 +682,7 @@ def _(mo):
     redraw_btn = mo.ui.run_button(label="Vẽ lại các tranh này", kind="neutral")
     free_zimage_btn = mo.ui.run_button(label="Xóa Z-Image khỏi đĩa (33 GB) khi tranh đã ưng", kind="neutral")
     dl_btn = mo.ui.run_button(label="4. Tải model video Wan2.2 5B (34 GB)", kind="success")
-    steps_pick = mo.ui.dropdown(options={"50 bước (chất lượng nhất, chậm nhất)": 50, "40 bước (mặc định)": 40,
-                                         "30 bước (nhanh hơn khoảng 25%)": 30},
-                                value="40 bước (mặc định)", label="Số bước khử nhiễu")
+    steps_pick = mo.ui.dropdown(options=list(SPEED_MODES), value=list(SPEED_MODES)[0], label="Tốc độ / chất lượng")
     budget_in = mo.ui.number(start=5, stop=600, step=5, value=90, label="Chạy tối đa (phút) mỗi lần bấm")
     test_btn = mo.ui.run_button(label="5a. Thử 3 clip (đo thời gian)", kind="success")
     clips_btn = mo.ui.run_button(label="5b. Tạo tất cả clip còn thiếu", kind="success")
@@ -1105,16 +1113,23 @@ def _(Image, ImageOps, MODELS, STILLS, STILL_H, STILL_STEPS, STILL_W, STORE, STY
             STORE["zimage"] = ZImagePipeline.from_pretrained(snap("zimage"), torch_dtype=torch.bfloat16).to("cuda")
             STORE["zimage"].set_progress_bar_config(disable=True)
         pipe = STORE["zimage"]
-        for s in todo:
+        # 4 pictures per call keep the GPU busy (one 1536x864 picture alone leaves most of it idle); each picture
+        # keeps its own seed, so file names and results stay the same as before.
+        batch = 4
+        for i in range(0, len(todo), batch):
+            group = todo[i:i + batch]
             t0 = time.perf_counter()
             with torch.inference_mode():
-                im = pipe(prompt=f"{s['picture'].rstrip('. ')}. {STYLE}", height=STILL_H, width=STILL_W,
-                          num_inference_steps=STILL_STEPS, guidance_scale=0.0,
-                          generator=torch.Generator("cpu").manual_seed(still_seed(s["id"], s["seed"]))).images[0]
-            im.save(still_path(by_id, s["id"]))
-            log_event(stage="still", shot=s["id"], wall_s=round(time.perf_counter() - t0, 1))
-            if progress:
-                progress.update()
+                ims = pipe(prompt=[f"{s['picture'].rstrip('. ')}. {STYLE}" for s in group], height=STILL_H,
+                           width=STILL_W, num_inference_steps=STILL_STEPS, guidance_scale=0.0,
+                           generator=[torch.Generator("cpu").manual_seed(still_seed(s["id"], s["seed"]))
+                                      for s in group]).images
+            per = (time.perf_counter() - t0) / len(group)
+            for s, im in zip(group, ims):
+                im.save(still_path(by_id, s["id"]))
+                log_event(stage="still", shot=s["id"], wall_s=round(per, 1), batch=len(group))
+                if progress:
+                    progress.update()
         return len(todo)
 
     def thumb(path, w=300):
@@ -1199,10 +1214,16 @@ def _(dl_btn, error_report, free_gb, local_snap, mo, sh, snap, time, WORK):
 
 
 @app.cell
-def _(CLIPS, CLIP_FPS, CLIP_H, CLIP_W, GUIDANCE, MODELS, NEGATIVE, STORE, VIDEO_STYLE, WORK, Image, ImageOps, cv2,
-      free_gpu, key_of, local_snap, np, read_json, snap, torch):
+def _(CLIPS, CLIP_FPS, CLIP_H, CLIP_W, GUIDANCE, MODELS, NEGATIVE, SPEED_MODES, STORE, VIDEO_STYLE, WORK, Image,
+      ImageOps, cv2, free_gpu, key_of, local_snap, np, read_json, sh, snap, torch):
     # ---------------------------------------------------------------- video functions
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
     from pathlib import Path as _P2
+
+    torch.backends.cuda.matmul.allow_tf32 = True
+    torch.backends.cudnn.allow_tf32 = True
+    torch.backends.cudnn.benchmark = True
 
     def video_prompt(s):
         pic = s["picture"]
@@ -1211,10 +1232,36 @@ def _(CLIPS, CLIP_FPS, CLIP_H, CLIP_W, GUIDANCE, MODELS, NEGATIVE, STORE, VIDEO_
     def clip_seed(s):
         return s["seed"] + 500009 * int(read_json(WORK / "clip_redo.json", {}).get(s["id"], 0))
 
-    def part_path(s, k, still_file, steps):
-        key = key_of(str(still_file.name), video_prompt(s), clip_seed(s), steps, s["parts"][:k + 1],
-                     MODELS["wan5b"][1], CLIP_W, CLIP_H)
+    def part_path(s, k, still_file, mode):
+        key = key_of(str(still_file.name), video_prompt(s), clip_seed(s), SPEED_MODES[mode], s["parts"][:k + 1],
+                     MODELS["wan5b"][1], CLIP_W, CLIP_H, "vae-bf16")
         return CLIPS / f"{s['id']}_p{k}_{s['parts'][k]}f_{key}.mp4"
+
+    class GpuSampler:
+        """Reads nvidia-smi every 2 s while a clip is generated: average compute use (%) and memory (MiB)."""
+        def __init__(self):
+            self.vals, self._stop = [], threading.Event()
+            self._t = threading.Thread(target=self._run, daemon=True)
+
+        def _run(self):
+            while not self._stop.wait(2.0):
+                out = sh(["nvidia-smi", "--query-gpu=utilization.gpu,memory.used", "--format=csv,noheader,nounits"])
+                try:
+                    u, m = (float(x) for x in out.splitlines()[0].split(","))
+                    self.vals.append((u, m))
+                except Exception:
+                    pass
+
+        def __enter__(self):
+            self._t.start()
+            return self
+
+        def __exit__(self, *exc):
+            self._stop.set()
+            self._t.join(timeout=5)
+
+        def util(self):
+            return round(sum(u for u, _ in self.vals) / len(self.vals)) if self.vals else None
 
     def encode_prompts(texts):
         from diffusers import WanPipeline
@@ -1246,14 +1293,44 @@ def _(CLIPS, CLIP_FPS, CLIP_H, CLIP_W, GUIDANCE, MODELS, NEGATIVE, STORE, VIDEO_
         if not p or not any((_P2(p) / "transformer").glob("*.safetensors")):
             raise RuntimeError("Chưa tải model Wan 5B: bấm nút ở bước 4 trước.")
         tok = AutoTokenizer.from_pretrained(p, subfolder="tokenizer")
-        vae = AutoencoderKLWan.from_pretrained(p, subfolder="vae", torch_dtype=torch.float32).to("cuda")
+        # bf16 VAE: about half the encode/decode time of fp32 on this card
+        vae = AutoencoderKLWan.from_pretrained(p, subfolder="vae", torch_dtype=torch.bfloat16).to("cuda")
         tr = WanTransformer3DModel.from_pretrained(p, subfolder="transformer", torch_dtype=torch.bfloat16,
                                                    device_map="cuda")
         pipe = WanImageToVideoPipeline.from_pretrained(p, tokenizer=tok, text_encoder=None, vae=vae, transformer=tr,
                                                        torch_dtype=torch.bfloat16)
         pipe.set_progress_bar_config(disable=True)
         STORE["video"] = pipe
+        STORE["fbc"] = 0.0
         return pipe
+
+    def set_cache(pipe, threshold):
+        """Turn First Block Cache on/off on the transformer. Returns a note if it could not be enabled."""
+        if STORE.get("fbc", 0.0) == threshold:
+            return ""
+        try:
+            if STORE.get("fbc", 0.0):
+                pipe.transformer.disable_cache()
+            if threshold:
+                from diffusers import FirstBlockCacheConfig
+                pipe.transformer.enable_cache(FirstBlockCacheConfig(threshold=threshold))
+            STORE["fbc"] = threshold
+            return ""
+        except Exception as e:
+            STORE["fbc"] = 0.0
+            return f"First Block Cache không bật được ({type(e).__name__}: {e}); chạy không cache."
+
+    def _writer():
+        if "writer" not in STORE:
+            STORE["writer"] = ThreadPoolExecutor(max_workers=2)
+            STORE["pending"] = []
+        return STORE["writer"]
+
+    def flush_writes():
+        """Wait for the background encoders; raises if one failed."""
+        pending, STORE["pending"] = STORE.get("pending", []), []
+        for f in pending:
+            f.result()
 
     def write_mp4(frames_u8, path, fps):
         import imageio_ffmpeg
@@ -1278,46 +1355,67 @@ def _(CLIPS, CLIP_FPS, CLIP_H, CLIP_W, GUIDANCE, MODELS, NEGATIVE, STORE, VIDEO_
         cap.release()
         return out
 
-    def make_clip_part(s, k, still_file, steps, emb):
+    def make_clip_part(s, k, still_file, mode, emb):
         """Generate part k of shot s (part 0 from the start frame, later parts from the previous part's last
-        frame). Returns (path, seconds of generation)."""
+        frame). The MP4 is written on a background thread so the GPU starts the next clip at once.
+        Returns (path, seconds of generation, average GPU use %, note)."""
         import time as _t
-        path = part_path(s, k, still_file, steps)
+        steps, fbc, cfg_share = SPEED_MODES[mode]
+        path = part_path(s, k, still_file, mode)
         if path.exists():
-            return path, 0.0
+            return path, 0.0, None, ""
+        last = STORE.setdefault("last_frames", {})
         if k == 0:
             start = Image.open(still_file).convert("RGB")
         else:
-            prev = part_path(s, k - 1, still_file, steps)
-            if not prev.exists():
-                make_clip_part(s, k - 1, still_file, steps, emb)
-            start = Image.fromarray(read_frames(prev)[-1])
+            prev = part_path(s, k - 1, still_file, mode)
+            if str(prev) not in last and not prev.exists():
+                make_clip_part(s, k - 1, still_file, mode, emb)
+            if str(prev) not in last:
+                flush_writes()
+                last[str(prev)] = read_frames(prev)[-1]
+            start = Image.fromarray(last[str(prev)])
         start = ImageOps.fit(start, (CLIP_W, CLIP_H), Image.LANCZOS)
         pipe = load_video_pipe()
+        note = set_cache(pipe, fbc)
+        cut = max(1, int(round(steps * cfg_share)))
+
+        def _cfg_cut(p, i, t, kw):
+            if i + 1 >= cut:
+                p._guidance_scale = 1.0          # drop the unconditional pass for the remaining steps
+            return kw
+
         t0 = _t.perf_counter()
-        with torch.inference_mode():
+        with GpuSampler() as gs, torch.inference_mode():
             frames = pipe(image=start, prompt_embeds=emb[video_prompt(s)].to("cuda", torch.bfloat16),
                           negative_prompt_embeds=emb[NEGATIVE].to("cuda", torch.bfloat16),
                           height=CLIP_H, width=CLIP_W, num_frames=s["parts"][k], num_inference_steps=steps,
                           guidance_scale=GUIDANCE, generator=torch.Generator("cuda").manual_seed(clip_seed(s) + k),
+                          callback_on_step_end=_cfg_cut if cut < steps else None,
                           output_type="np").frames[0]
         wall = _t.perf_counter() - t0
-        write_mp4([(np.clip(f, 0, 1) * 255).round().astype("uint8") for f in frames], path, CLIP_FPS)
-        return path, wall
+        u8 = [(np.clip(f, 0, 1) * 255).round().astype("uint8") for f in frames]
+        if k + 1 < len(s["parts"]):
+            last[str(path)] = u8[-1]
+        STORE["pending"].append(_writer().submit(write_mp4, u8, path, CLIP_FPS))
+        return path, wall, gs.util(), note
 
-    def shot_parts_on_disk(s, still_file, steps):
-        return [part_path(s, k, still_file, steps) for k in range(len(s["parts"]))]
+    def shot_parts_on_disk(s, still_file, mode):
+        return [part_path(s, k, still_file, mode) for k in range(len(s["parts"]))]
 
-    return clip_seed, encode_prompts, make_clip_part, read_frames, shot_parts_on_disk, video_prompt
+    _writer()
+    return (clip_seed, encode_prompts, flush_writes, make_clip_part, read_frames, shot_parts_on_disk,
+            video_prompt)
 
 
 @app.cell
-def _(CLIPS, CLIP_FPS, UPLOAD, WORK, budget_in, clips_btn, encode_prompts, error_report, gpu_line, json, log_event,
-      make_clip_part, mo, read_json, redo_btn, redo_in, shot_parts_on_disk, shots, steps_pick, still_path, test_btn,
-      time, torch, video_prompt):
+def _(CLIPS, CLIP_FPS, SPEED_MODES, UPLOAD, WORK, budget_in, clips_btn, encode_prompts, error_report, flush_writes,
+      gpu_line, json, log_event, make_clip_part, mo, read_json, redo_btn, redo_in, shot_parts_on_disk, shots,
+      steps_pick, still_path, test_btn, time, torch, video_prompt):
     # ---------------------------------------------------------------- 5. clips
     _by = {s["id"]: s for s in shots}
-    _steps = int(steps_pick.value)
+    _steps = steps_pick.value                      # speed-mode name
+    _cfg = list(SPEED_MODES[_steps])
 
     def _still_file(s):
         return still_path(_by, s["still_id"])
@@ -1355,27 +1453,36 @@ def _(CLIPS, CLIP_FPS, UPLOAD, WORK, budget_in, clips_btn, encode_prompts, error
                         break
                     for _k in range(len(_s["parts"])):
                         torch.cuda.reset_peak_memory_stats()
-                        _p, _wall = make_clip_part(_s, _k, _still_file(_s), _steps, _emb)
+                        _p, _wall, _util, _note = make_clip_part(_s, _k, _still_file(_s), _steps, _emb)
+                        if _note and _note not in _msg:
+                            _msg += _note + " "
                         if _wall:
                             _vram = torch.cuda.max_memory_allocated() / 2**30
-                            log_event(stage="clip", shot=_s["id"], part=_k, frames=_s["parts"][_k], steps=_steps,
-                                      wall_s=round(_wall, 1), peak_vram_gib=round(_vram, 1))
-                            _rows.append(f"| {_s['id']} p{_k} | {_s['parts'][_k]} | {_wall:.0f} s | {_vram:.1f} GiB |")
+                            log_event(stage="clip", shot=_s["id"], part=_k, frames=_s["parts"][_k], mode=_cfg,
+                                      wall_s=round(_wall, 1), peak_vram_gib=round(_vram, 1), gpu_util=_util)
+                            _rows.append(f"| {_s['id']} p{_k} | {_s['parts'][_k]} | {_wall:.0f} s | {_vram:.1f} GiB "
+                                         f"| {'' if _util is None else str(_util) + ' %'} |")
                         _bar.update()
                     _prev.append(_s)
+            flush_writes()
         except Exception:
             mo.stop(True, error_report("clips"))
 
     # measured speed -> projection for everything still missing
     _log = [r for r in (json.loads(x) for x in (WORK / "run_log.jsonl").read_text(encoding="utf-8").splitlines()
-                        if x.strip()) if r.get("stage") == "clip" and r.get("steps") == _steps] \
+                        if x.strip()) if r.get("stage") == "clip" and r.get("mode") == _cfg] \
         if (WORK / "run_log.jsonl").exists() else []
     _spf = (sum(r["wall_s"] for r in _log) / sum(r["frames"] for r in _log)) if _log else None
+    _utils = [r["gpu_util"] for r in _log if r.get("gpu_util") is not None]
     _left = [s for s in shots if not _done(s)]
     _left_frames = sum(sum(s["parts"]) for s in _left)
-    _proj = (f"Đo được **{_spf:.2f} giây cho mỗi khung hình** ({_spf * 121 / 60:.1f} phút cho một clip 5 giây) ở "
-             f"{_steps} bước. Còn {len(_left)} cảnh / {_left_frames} khung: ước tính **{_spf * _left_frames / 3600:.1f} "
-             f"giờ GPU**." if _spf else "Chưa có số đo: bấm **5a** trước.")
+    if _spf:
+        _u = f", GPU bận trung bình **{sum(_utils) / len(_utils):.0f} %**" if _utils else ""
+        _proj = (f"Chế độ *{_steps}*: đo được **{_spf:.2f} giây cho mỗi khung hình** ({_spf * 121 / 60:.1f} phút cho "
+                 f"một clip 5 giây){_u}. Còn {len(_left)} cảnh / {_left_frames} khung: ước tính "
+                 f"**{_spf * _left_frames / 3600:.1f} giờ GPU**.")
+    else:
+        _proj = "Chưa có số đo cho chế độ này: bấm **5a** trước."
     _vids = []
     for _s in (_prev or [])[-3:]:
         _f = shot_parts_on_disk(_s, _still_file(_s), _steps)[0]
@@ -1391,7 +1498,8 @@ def _(CLIPS, CLIP_FPS, UPLOAD, WORK, budget_in, clips_btn, encode_prompts, error
         mo.hstack([steps_pick, budget_in]), mo.hstack([test_btn, clips_btn]), mo.hstack([redo_in, redo_btn]),
         mo.md(_msg), mo.md(_proj),
         mo.md(f"Đã xong **{len(shots) - len(_left)}/{len(shots)}** cảnh. GPU: `{gpu_line()}`"),
-        mo.md("| Clip | Khung | Thời gian | VRAM đỉnh |\n|---|---|---|---|\n" + "\n".join(_rows)) if _rows else mo.md(""),
+        mo.md("| Clip | Khung | Thời gian | VRAM đỉnh | GPU bận |\n|---|---|---|---|---|\n" + "\n".join(_rows))
+        if _rows else mo.md(""),
         mo.hstack(_vids, wrap=True) if _vids else mo.md(""),
         mo.md("Khi xem: nét tranh có còn là tranh vẽ (không thành phim 3D), mặt/tay/con vật có méo không, chuyển động "
               "có đúng câu chuyện không. Cảnh nào hỏng thì gõ mã vào ô *Làm lại clip*."),
@@ -1810,7 +1918,7 @@ def _(AUDIO, MUSIC_UPLOAD, build_mix, error_report, mo, narration, read_json, so
 @app.cell
 def _(AI_DISCLOSURE, CLIP_FPS, CRF, FFMPEG, FONT_BOLD, FONT_SUB, FONT_TITLE, FPS, Image, ImageDraw, ImageEnhance,
       ImageFilter, ImageFont, LINES, OUT, PUNCT, SECTION_NAMES, SOURCES, SUBTITLE, TITLE, TITLE_AFTER_LINE, VID_H,
-      VID_W, VIDEO_TITLE, cv2, json, np, read_frames, run_ffmpeg, subprocess):
+      VID_W, VIDEO_TITLE, cv2, json, np, read_frames, run_ffmpeg, subprocess, torch):
     # ---------------------------------------------------------------- subtitles, title, thumbnail, render functions
     import re as _re
 
@@ -1916,6 +2024,55 @@ def _(AI_DISCLOSURE, CLIP_FPS, CRF, FFMPEG, FONT_BOLD, FONT_SUB, FONT_TITLE, FPS
         blur = cv2.GaussianBlur(g, (0, 0), 1.2)
         return cv2.addWeighted(g, 1.25, blur, -0.25, 0)
 
+    def _fit_frames_gpu(frames, chunk=48):
+        """Same as _fit_frame for a whole shot at once on the GPU (bicubic with antialias + unsharp mask).
+        The 4-core CPU is the bottleneck of the render; the GPU is idle by then."""
+        import torch.nn.functional as F
+        h, w = frames[0].shape[:2]
+        nw = int(round(w * VID_H / h))
+        x0 = max(0, (nw - VID_W) // 2)
+        r = torch.arange(-4, 5, dtype=torch.float32, device="cuda")
+        g1 = torch.exp(-(r ** 2) / (2 * 1.2 ** 2))
+        g1 = g1 / g1.sum()
+        kx, ky = g1.view(1, 1, 1, 9).repeat(3, 1, 1, 1), g1.view(1, 1, 9, 1).repeat(3, 1, 1, 1)
+        out = []
+        with torch.inference_mode():
+            for i in range(0, len(frames), chunk):
+                x = torch.from_numpy(np.stack(frames[i:i + chunk])).to("cuda").permute(0, 3, 1, 2).float()
+                x = F.interpolate(x, size=(VID_H, nw), mode="bicubic", antialias=True, align_corners=False)
+                x = x[:, :, :, x0:x0 + VID_W]
+                if x.shape[3] < VID_W:
+                    x = F.interpolate(x, size=(VID_H, VID_W), mode="bicubic", antialias=True, align_corners=False)
+                b = F.conv2d(F.pad(x, (4, 4, 0, 0), mode="reflect"), kx, groups=3)
+                b = F.conv2d(F.pad(b, (0, 0, 4, 4), mode="reflect"), ky, groups=3)
+                x = (1.25 * x - 0.25 * b).clamp_(0, 255).round_().to(torch.uint8).permute(0, 2, 3, 1).cpu().numpy()
+                out += list(x)
+        return out
+
+    def _fit_all(frames):
+        if torch.cuda.is_available():
+            try:
+                return _fit_frames_gpu(frames)
+            except Exception:
+                pass
+        return [_fit_frame(f) for f in frames]
+
+    def video_encoder():
+        """h264_nvenc if this ffmpeg build and the driver support it (tested on a tiny clip), else libx264.
+        YouTube re-encodes every upload, so a high-quality NVENC master looks the same after upload."""
+        nv = ["-c:v", "h264_nvenc", "-preset", "p7", "-tune", "hq", "-rc", "vbr", "-cq", "16", "-b:v", "0",
+              "-maxrate", "60M", "-bufsize", "120M", "-spatial-aq", "1", "-temporal-aq", "1", "-bf", "3",
+              "-profile:v", "high"]
+        try:
+            r = subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                                f"color=c=gray:s={VID_W}x{VID_H}:d=0.2", *nv, "-f", "null", "-"],
+                               capture_output=True, timeout=60)
+            if r.returncode == 0:
+                return nv, "h264_nvenc (GPU)"
+        except Exception:
+            pass
+        return ["-c:v", "libx264", "-preset", "medium", "-crf", str(CRF), "-threads", "0"], "libx264 (CPU)"
+
     def _still_motion(still_file, n):
         """Fallback when a clip is missing: slow push-in on the start frame (reported as a FAIL)."""
         img = np.asarray(Image.open(still_file).convert("RGB"))
@@ -1937,13 +2094,14 @@ def _(AI_DISCLOSURE, CLIP_FPS, CRF, FFMPEG, FONT_BOLD, FONT_SUB, FONT_TITLE, FPS
             fr = read_frames(p)
             src += fr if k == 0 else fr[1:]
         idx = [min(len(src) - 1, int(round(i * CLIP_FPS / FPS))) for i in range(s["need"])]
-        return [_fit_frame(src[i]) for i in idx], True
+        return _fit_all([src[i] for i in idx]), True
 
     def render(shots, narration, part_files_of, still_file_of, mix_path, out_path):
+        venc, venc_name = video_encoder()
         enc = subprocess.Popen(
             [FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
-             "-s", f"{VID_W}x{VID_H}", "-r", str(FPS), "-i", "-", "-an", "-c:v", "libx264", "-preset", "slow",
-             "-crf", str(CRF), "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709",
+             "-s", f"{VID_W}x{VID_H}", "-r", str(FPS), "-i", "-", "-an", *venc,
+             "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709",
              "-color_trc", "bt709", str(out_path.with_suffix(".video.mp4"))],
             stdin=subprocess.PIPE, stderr=subprocess.PIPE)
         total_frames = int(round(narration["total_s"] * FPS))
@@ -1980,7 +2138,7 @@ def _(AI_DISCLOSURE, CLIP_FPS, CRF, FFMPEG, FONT_BOLD, FONT_SUB, FONT_TITLE, FPS
                 written += 1
             enc.stdin.close()
             if enc.wait() != 0:
-                raise RuntimeError("x264 failed: " + enc.stderr.read().decode("utf-8", "replace")[-2000:])
+                raise RuntimeError(f"{venc_name} failed: " + enc.stderr.read().decode("utf-8", "replace")[-2000:])
         finally:
             if enc.poll() is None:
                 enc.kill()
@@ -1989,7 +2147,7 @@ def _(AI_DISCLOSURE, CLIP_FPS, CRF, FFMPEG, FONT_BOLD, FONT_SUB, FONT_TITLE, FPS
                     "-b:a", "256k", "-ar", 48000, "-shortest", "-movflags", "+faststart",
                     "-metadata", f"title={VIDEO_TITLE}", "-metadata", f"comment={AI_DISCLOSURE}", out_path])
         video.unlink(missing_ok=True)
-        return {"frames": written, "moving_shots": moving, "shots": len(shots)}
+        return {"frames": written, "moving_shots": moving, "shots": len(shots), "encoder": venc_name}
 
     def chapters(narration):
         tl = narration["timeline"]
@@ -2047,13 +2205,13 @@ def _(AI_DISCLOSURE, CLIP_FPS, CRF, FFMPEG, FONT_BOLD, FONT_SUB, FONT_TITLE, FPS
 
 
 @app.cell
-def _(FFMPEG, FPS, OUT, error_report, json, loudness, make_thumbnail, mix_info, mo, narration, read_json, render,
-      render_btn, run_ffmpeg, shot_parts_on_disk, shots, steps_pick, still_path, subprocess, time, build_cues,
-      write_srt, youtube_notes):
+def _(FFMPEG, FPS, OUT, SPEED_MODES, error_report, json, loudness, make_thumbnail, mix_info, mo, narration,
+      read_json, render, render_btn, run_ffmpeg, shot_parts_on_disk, shots, steps_pick, still_path, subprocess, time,
+      build_cues, write_srt, youtube_notes):
     # ---------------------------------------------------------------- 7. final render + checks
     mo.stop(narration is None or mix_info is None, mo.md("## 7. Dựng video cuối\n\n_Làm bước 1 và 6 trước._"))
     _by = {s["id"]: s for s in shots}
-    _steps = int(steps_pick.value)
+    _modes = [steps_pick.value] + [m for m in SPEED_MODES if m != steps_pick.value]
     final = OUT / "final_sontinh_v2_clean.mp4"
     srt = OUT / "final_sontinh_v2.en.srt"
     thumb_path = OUT / "thumbnail.jpg"
@@ -2061,7 +2219,12 @@ def _(FFMPEG, FPS, OUT, error_report, json, loudness, make_thumbnail, mix_info, 
     report = None
 
     def _parts(s):
-        return shot_parts_on_disk(s, still_path(_by, s["still_id"]), _steps)
+        """Clips of the selected speed mode; if that shot was made in another mode, use those."""
+        for m in _modes:
+            ps = shot_parts_on_disk(s, still_path(_by, s["still_id"]), m)
+            if all(p.exists() for p in ps):
+                return ps
+        return shot_parts_on_disk(s, still_path(_by, s["still_id"]), _modes[0])
 
     def _still(s):
         return still_path(_by, s["still_id"])
