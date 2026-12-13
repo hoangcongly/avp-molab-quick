@@ -1878,6 +1878,34 @@ def _(WORK, install_btn, missing_packages, mo, shutil, subprocess, sys):
         _il2.invalidate_caches()
         return f"`{cmd}` -> exit {rc}\n\n```text\n{out[-2500:]}\n```"
 
+    def torch_pair_fix():
+        """torchvision is built for exactly one torch release. An installer that moves torch alone (seen on molab:
+        torch 2.15.0 next to torchvision 0.26.0) makes `import transformers` fail with a message that hides the
+        cause. Fetch the torchvision that fits the installed torch; torch itself is left alone.
+        Returns a note for the page, or "" when the pair is fine or torchvision is absent."""
+        import importlib as _il3
+        import importlib.metadata as _md3
+        import re as _re3
+        try:
+            torch_v = _md3.version("torch")
+            tv_v = _md3.version("torchvision")
+            reqs = _md3.requires("torchvision") or []
+        except Exception:
+            return ""
+        hits = [_re3.match(r"torch\s*\(?\s*==\s*([0-9][0-9a-zA-Z.]*)", r) for r in reqs]
+        want = next((h.group(1) for h in hits if h), None)
+        if want is None or want == torch_v.split("+")[0]:
+            return ""
+        cmd, rc, out = _pip_like([f"torch=={torch_v}", f"torchvision!={tv_v}"])
+        _il3.invalidate_caches()
+        note = (f"torchvision {tv_v} cần torch {want} nhưng máy có torch {torch_v}: đã cài lại torchvision cho khớp "
+                f"(`{cmd}` -> exit {rc}).")
+        if rc != 0:
+            note += f"\n\n```text\n{out[-1200:]}\n```"
+        if "torchvision" in sys.modules or "transformers.modeling_utils" in sys.modules:
+            note += " **Khởi động lại kernel** (☰ → Restart kernel) rồi chạy lại tất cả các ô."
+        return note
+
     _log = []
     if install_btn.value:
         if missing_packages():
@@ -1900,14 +1928,15 @@ def _(WORK, install_btn, missing_packages, mo, shutil, subprocess, sys):
         mo.md("\n\n".join(f"`{c}` -> exit {rc}\n\n```text\n{o}\n```" for c, rc, o in _log) if _log else ""),
         mo.md(f"Gói còn thiếu: **{', '.join(deps_missing_after) or 'không'}**"),
     ])
-    return deps_missing_after, vox_install
+    return deps_missing_after, torch_pair_fix, vox_install
 
 
 @app.cell
-def _(deps_missing_after, error_report, mo):
+def _(deps_missing_after, error_report, mo, torch_pair_fix):
     # ---------------------------------------------------------------- imports
     import importlib.util as _ilu2
 
+    _pair_note = torch_pair_fix()   # before anything imports torchvision, so no restart is needed
     try:
         import accelerate  # noqa: F401
         import cv2
@@ -1935,12 +1964,17 @@ def _(deps_missing_after, error_report, mo):
     FONT_TITLE = _fonts.get("SourceSerifProSemibold")
     FONT_SUB = _fonts.get("SourceSerifPro")
     FONT_BOLD = _fonts.get("SourceSansProBold") or _fonts.get("SourceSansProSemibold")
-    _ok = (all(hasattr(diffusers, n) for n in ("ZImagePipeline", "WanImageToVideoPipeline", "AutoencoderKLWan"))
-           and all((FONT_TITLE, FONT_SUB, FONT_BOLD)))
+    try:
+        # reading these names makes diffusers import transformers; a broken install shows up here
+        _have = all(hasattr(diffusers, n) for n in ("ZImagePipeline", "WanImageToVideoPipeline", "AutoencoderKLWan"))
+    except Exception:
+        mo.stop(True, mo.vstack([mo.md(_pair_note), error_report("imports")]))
+    _ok = _have and all((FONT_TITLE, FONT_SUB, FONT_BOLD))
     mo.stop(not _ok, mo.md(f"**Dừng lại:** diffusers {diffusers.__version__} thiếu ZImagePipeline/WanImageToVideo"
                            f"Pipeline (nâng cấp trong bảng Packages), hoặc thiếu font ({sorted(_fonts)[:6]})."))
     mo.md(f"Đã import. torch `{torch.__version__}`, CUDA `{torch.cuda.is_available()}`, diffusers "
-          f"`{diffusers.__version__}`. Còn thiếu: {deps_missing_after or 'không'}.")
+          f"`{diffusers.__version__}`. Còn thiếu: {deps_missing_after or 'không'}."
+          + (f"\n\n{_pair_note}" if _pair_note else ""))
     return (FFMPEG, FONT_BOLD, FONT_SUB, FONT_TITLE, Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont,
             ImageOps, cv2, np, sf, torch)
 
