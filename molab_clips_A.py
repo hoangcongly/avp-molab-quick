@@ -98,7 +98,11 @@ def _():
         "kokoro": ("hexgrad/Kokoro-82M", "f3ff3571791e39611d31c381e3a41a3af07b4987"),
         "zimage": ("Tongyi-MAI/Z-Image-Turbo", "f332072aa78be7aecdf3ee76d5c247082da564a6"),
         "wan5b": ("Wan-AI/Wan2.2-TI2V-5B-Diffusers", "b8fff7315c768468a5333511427288870b2e9635"),
+        # 4-step, CFG-free distilled I2V/T2V transformer of the same model (Self-Forcing DMD, quanhaol).
+        # LICENCE: CC BY-NC-SA 4.0 = research/testing only, NOT for a monetised upload.
+        "wan5b_turbo": ("yetter-ai/Wan2.2-TI2V-5B-Turbo-Diffusers", "15f1944bf867c08e18dcf0a79e41a6176e590edc"),
     }
+    NONCOMMERCIAL = {"wan5b_turbo"}
 
     # pictures
     STILL_W, STILL_H, STILL_STEPS = 1536, 864, 9
@@ -111,10 +115,13 @@ def _():
     # (diffusers FirstBlockCacheConfig; Wan is supported and the pipeline keeps separate caches for the
     # conditional and unconditional passes). CFG doubles the work per step; after the given share of steps the
     # picture is laid out and the unconditional pass is dropped.
+    # 4th value: which transformer weights. Turbo = 4 steps without CFG: about 20x fewer transformer passes than
+    # 40 steps with CFG; quality on this painted style is not yet verified (compare with 5a).
     SPEED_MODES = {
-        "Cân bằng: 40 bước + cache + CFG 60% (mặc định)": (40, 0.06, 0.6),
-        "Nhanh nhất: 30 bước + cache mạnh + CFG 50%": (30, 0.10, 0.5),
-        "Chất lượng cao nhất: 50 bước, không cache, CFG đủ (chậm)": (50, 0.0, 1.0),
+        "TURBO 4 bước (nhanh nhất, thử nghiệm, giấy phép phi thương mại)": (4, 0.0, 0.0, "wan5b_turbo"),
+        "Cân bằng: 40 bước + cache + CFG 60%": (40, 0.06, 0.6, "wan5b"),
+        "Nhanh: 30 bước + cache mạnh + CFG 50%": (30, 0.10, 0.5, "wan5b"),
+        "Chất lượng gốc: 50 bước, không cache, CFG đủ (chậm nhất)": (50, 0.0, 1.0, "wan5b"),
     }
     # final video
     VID_W, VID_H, FPS, CRF = 1920, 1080, 24, 17
@@ -155,8 +162,8 @@ def _():
                 "live-action footage, 3D render, CGI, glossy, oversaturated, overexposed, blurry, low quality, "
                 "jpeg artifacts")
     return (AI_DISCLOSURE, AUDIO, CACHE, CLIPS, CLIP_FPS, CLIP_H, CLIP_MAX, CLIP_W, CRF, FPS, FRAME_BUCKETS,
-            GAIN_DB, GUIDANCE, HF_CACHE, LEAD_IN_S, LEXICON, MODELS, MUSIC_UPLOAD, NEGATIVE, OUT, PUNCH_PRE_S,
-            SOURCES, SPEED, SPEED_MODES, STILLS, STILL_H, STILL_STEPS, STILL_W, STYLE, SUBTITLE, TAIL_S, TITLE, UPLOAD, VID_H,
+            GAIN_DB, GUIDANCE, HF_CACHE, LEAD_IN_S, LEXICON, MODELS, MUSIC_UPLOAD, NEGATIVE, NONCOMMERCIAL, OUT,
+            PUNCH_PRE_S, SOURCES, SPEED, SPEED_MODES, STILLS, STILL_H, STILL_STEPS, STILL_W, STYLE, SUBTITLE, TAIL_S, TITLE, UPLOAD, VID_H,
             VID_W, VIDEO_STYLE, VIDEO_TITLE, VOICE, VOICE_LANG, WORK, XFADE_S, os)
 
 
@@ -802,6 +809,7 @@ def _(FFMPEG, HF_CACHE, MODELS, json, subprocess, torch):
     PATTERNS = {
         "zimage": ["model_index.json", "scheduler/*", "text_encoder/*", "tokenizer/*", "vae/*", "transformer/*"],
         "wan5b": ["model_index.json", "scheduler/*", "text_encoder/*", "tokenizer/*", "vae/*", "transformer/*"],
+        "wan5b_turbo": ["transformer/*"],     # same config as the base; VAE, tokenizer, encoder come from wan5b
     }
 
     def snap(key):
@@ -1201,14 +1209,22 @@ def _(dl_btn, error_report, free_gb, local_snap, mo, sh, snap, time, WORK):
         _t0 = time.perf_counter()
         try:
             snap("wan5b")
+            snap("wan5b_turbo")
             _msg = f"Tải xong trong {time.perf_counter() - _t0:.0f} s."
         except Exception:
             mo.stop(True, error_report("download wan5b"))
-    _s = local_snap("wan5b")
-    _ready = bool(_s) and any((_P(_s) / "transformer").glob("*.safetensors"))
+
+    def _has(key):
+        s = local_snap(key)
+        return bool(s) and any((_P(s) / "transformer").glob("*.safetensors"))
+
+    _ready = _has("wan5b")
+    _turbo = _has("wan5b_turbo")
     _free = free_gb()
-    mo.vstack([mo.md("## 4. Model video Wan2.2-TI2V-5B (Apache-2.0)"), dl_btn, mo.md(_msg),
-               mo.md(f"Trạng thái: **{'đã có trên đĩa' if _ready else 'chưa tải'}**. Đĩa trống: "
+    mo.vstack([mo.md("## 4. Model video Wan2.2-TI2V-5B (Apache-2.0) + bản Turbo 4 bước (CC BY-NC-SA, chỉ thử "
+                     "nghiệm)\n\nNút này tải cả hai (thêm khoảng 10 GB cho Turbo)."), dl_btn, mo.md(_msg),
+               mo.md(f"Trạng thái: gốc **{'đã có' if _ready else 'chưa tải'}**, Turbo "
+                     f"**{'đã có' if _turbo else 'chưa tải (tự tải khi dùng chế độ TURBO)'}**. Đĩa trống: "
                      f"{f'{_free:.0f} GB' if _free is not None else '?'}\n\n```text\n{sh(['df', '-h', str(WORK)])}\n```")])
     return
 
@@ -1234,7 +1250,7 @@ def _(CLIPS, CLIP_FPS, CLIP_H, CLIP_W, GUIDANCE, MODELS, NEGATIVE, SPEED_MODES, 
 
     def part_path(s, k, still_file, mode):
         key = key_of(str(still_file.name), video_prompt(s), clip_seed(s), SPEED_MODES[mode], s["parts"][:k + 1],
-                     MODELS["wan5b"][1], CLIP_W, CLIP_H, "vae-bf16")
+                     MODELS[SPEED_MODES[mode][3]][1], CLIP_W, CLIP_H, "vae-bf16")
         return CLIPS / f"{s['id']}_p{k}_{s['parts'][k]}f_{key}.mp4"
 
     class GpuSampler:
@@ -1301,23 +1317,35 @@ def _(CLIPS, CLIP_FPS, CLIP_H, CLIP_W, GUIDANCE, MODELS, NEGATIVE, SPEED_MODES, 
                                                        torch_dtype=torch.bfloat16)
         pipe.set_progress_bar_config(disable=True)
         STORE["video"] = pipe
-        STORE["fbc"] = 0.0
+        STORE["video_tr"] = {"wan5b": tr}
         return pipe
 
-    def set_cache(pipe, threshold):
-        """Turn First Block Cache on/off on the transformer. Returns a note if it could not be enabled."""
-        if STORE.get("fbc", 0.0) == threshold:
+    def use_transformer(pipe, model):
+        """Put the base or the Turbo transformer into the pipeline (both stay on the GPU, about 10 GB each)."""
+        trs = STORE.setdefault("video_tr", {"wan5b": pipe.transformer})
+        if model not in trs:
+            from diffusers import WanTransformer3DModel
+            p = local_snap(model) or snap(model)
+            trs[model] = WanTransformer3DModel.from_pretrained(p, subfolder="transformer", torch_dtype=torch.bfloat16,
+                                                               device_map="cuda")
+        pipe.transformer = trs[model]
+        return trs[model]
+
+    def set_cache(tr, threshold):
+        """Turn First Block Cache on/off on a transformer. Returns a note if it could not be enabled."""
+        cur = getattr(tr, "_avp_fbc", 0.0)
+        if cur == threshold:
             return ""
         try:
-            if STORE.get("fbc", 0.0):
-                pipe.transformer.disable_cache()
+            if cur:
+                tr.disable_cache()
             if threshold:
                 from diffusers import FirstBlockCacheConfig
-                pipe.transformer.enable_cache(FirstBlockCacheConfig(threshold=threshold))
-            STORE["fbc"] = threshold
+                tr.enable_cache(FirstBlockCacheConfig(threshold=threshold))
+            tr._avp_fbc = threshold
             return ""
         except Exception as e:
-            STORE["fbc"] = 0.0
+            tr._avp_fbc = 0.0
             return f"First Block Cache không bật được ({type(e).__name__}: {e}); chạy không cache."
 
     def _writer():
@@ -1360,7 +1388,7 @@ def _(CLIPS, CLIP_FPS, CLIP_H, CLIP_W, GUIDANCE, MODELS, NEGATIVE, SPEED_MODES, 
         frame). The MP4 is written on a background thread so the GPU starts the next clip at once.
         Returns (path, seconds of generation, average GPU use %, note)."""
         import time as _t
-        steps, fbc, cfg_share = SPEED_MODES[mode]
+        steps, fbc, cfg_share, model = SPEED_MODES[mode]
         path = part_path(s, k, still_file, mode)
         if path.exists():
             return path, 0.0, None, ""
@@ -1377,8 +1405,9 @@ def _(CLIPS, CLIP_FPS, CLIP_H, CLIP_W, GUIDANCE, MODELS, NEGATIVE, SPEED_MODES, 
             start = Image.fromarray(last[str(prev)])
         start = ImageOps.fit(start, (CLIP_W, CLIP_H), Image.LANCZOS)
         pipe = load_video_pipe()
-        note = set_cache(pipe, fbc)
-        cut = max(1, int(round(steps * cfg_share)))
+        note = set_cache(use_transformer(pipe, model), fbc)
+        guidance = GUIDANCE if cfg_share > 0 else 1.0       # Turbo is CFG-distilled: one pass per step
+        cut = max(1, int(round(steps * cfg_share))) if cfg_share > 0 else steps
 
         def _cfg_cut(p, i, t, kw):
             if i + 1 >= cut:
@@ -1390,7 +1419,7 @@ def _(CLIPS, CLIP_FPS, CLIP_H, CLIP_W, GUIDANCE, MODELS, NEGATIVE, SPEED_MODES, 
             frames = pipe(image=start, prompt_embeds=emb[video_prompt(s)].to("cuda", torch.bfloat16),
                           negative_prompt_embeds=emb[NEGATIVE].to("cuda", torch.bfloat16),
                           height=CLIP_H, width=CLIP_W, num_frames=s["parts"][k], num_inference_steps=steps,
-                          guidance_scale=GUIDANCE, generator=torch.Generator("cuda").manual_seed(clip_seed(s) + k),
+                          guidance_scale=guidance, generator=torch.Generator("cuda").manual_seed(clip_seed(s) + k),
                           callback_on_step_end=_cfg_cut if cut < steps else None,
                           output_type="np").frames[0]
         wall = _t.perf_counter() - t0
@@ -1492,7 +1521,9 @@ def _(CLIPS, CLIP_FPS, SPEED_MODES, UPLOAD, WORK, budget_in, clips_btn, encode_p
     _ = (CLIPS, CLIP_FPS, UPLOAD)
     mo.vstack([
         mo.md("## 5. Clip chuyển động (Wan2.2-TI2V-5B, 1280×704, 24 khung/giây)\n\nBấm **5a** để thử 3 cảnh khó "
-              "(Thủy Tinh trong bão, lũ tràn đồng, Sơn Tinh nâng núi) và đo thời gian. Ưng chất lượng thì bấm **5b**; "
+              "(Thủy Tinh trong bão, lũ tràn đồng, Sơn Tinh nâng núi) và đo thời gian. Muốn so sánh thì chạy 5a ở chế "
+              "độ **TURBO** rồi đổi sang **Cân bằng** và chạy 5a lần nữa (clip mỗi chế độ được lưu riêng). Ưng chất "
+              "lượng thì bấm **5b**; "
               "mỗi lần bấm chạy tối đa số phút đã chọn, rồi bấm lại để làm tiếp. Clip xong được lưu ngay, không mất "
               "khi ô bị dừng."),
         mo.hstack([steps_pick, budget_in]), mo.hstack([test_btn, clips_btn]), mo.hstack([redo_in, redo_btn]),
@@ -2205,7 +2236,7 @@ def _(AI_DISCLOSURE, CLIP_FPS, CRF, FFMPEG, FONT_BOLD, FONT_SUB, FONT_TITLE, FPS
 
 
 @app.cell
-def _(FFMPEG, FPS, OUT, SPEED_MODES, error_report, json, loudness, make_thumbnail, mix_info, mo, narration,
+def _(FFMPEG, FPS, NONCOMMERCIAL, OUT, SPEED_MODES, error_report, json, loudness, make_thumbnail, mix_info, mo, narration,
       read_json, render, render_btn, run_ffmpeg, shot_parts_on_disk, shots, steps_pick, still_path, subprocess, time,
       build_cues, write_srt, youtube_notes):
     # ---------------------------------------------------------------- 7. final render + checks
@@ -2217,12 +2248,14 @@ def _(FFMPEG, FPS, OUT, SPEED_MODES, error_report, json, loudness, make_thumbnai
     thumb_path = OUT / "thumbnail.jpg"
     notes = OUT / "youtube_upload.md"
     report = None
+    _used = {}                                   # shot id -> transformer used for its clips
 
     def _parts(s):
         """Clips of the selected speed mode; if that shot was made in another mode, use those."""
         for m in _modes:
             ps = shot_parts_on_disk(s, still_path(_by, s["still_id"]), m)
             if all(p.exists() for p in ps):
+                _used[s["id"]] = SPEED_MODES[m][3]
                 return ps
         return shot_parts_on_disk(s, still_path(_by, s["still_id"]), _modes[0])
 
@@ -2257,6 +2290,9 @@ def _(FFMPEG, FPS, OUT, SPEED_MODES, error_report, json, loudness, make_thumbnai
             a["end"] <= b["start"] for a, b in zip(cues, cues[1:]))
         add("Phụ đề hợp lệ (thứ tự, ≤ 84 ký tự/dòng)", ok_cues, f"{len(cues)} dòng")
         add("Có ghi chú AI trong metadata", "comment" in probe.lower(), "")
+        nc = sorted(i for i, m in _used.items() if m in NONCOMMERCIAL)
+        add("Mọi model được phép dùng thương mại", not nc,
+            f"{len(nc)} cảnh làm bằng Turbo (CC BY-NC-SA): chỉ để thử nghiệm, không bật kiếm tiền" if nc else "")
         return rows, l
 
     if render_btn.value:
