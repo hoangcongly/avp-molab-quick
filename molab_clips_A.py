@@ -8,8 +8,9 @@
 #     "pillow",
 #     "opencv-python-headless",
 #     "imageio-ffmpeg",
-#     "diffusers>=0.36",
-#     "transformers",
+#     "diffusers>=0.43",
+#     "transformers>=4.57",
+#     "peft",
 #     "accelerate",
 #     "safetensors",
 #     "huggingface_hub",
@@ -101,8 +102,20 @@ def _():
         # 4-step, CFG-free distilled I2V/T2V transformer of the same model (Self-Forcing DMD, quanhaol).
         # LICENCE: CC BY-NC-SA 4.0 = research/testing only, NOT for a monetised upload.
         "wan5b_turbo": ("yetter-ai/Wan2.2-TI2V-5B-Turbo-Diffusers", "15f1944bf867c08e18dcf0a79e41a6176e590edc"),
+        # MiniMax-H3 family (July 2026): the top open-weight image-to-video models on the Artificial Analysis
+        # arena, video + synchronized audio, 1344x768, 24 fps, 5-15 s per clip. diffusers >= 0.43 modular pipelines.
+        # Pika H3 Flex = H3 + a 6-step LoRA (no CFG); MiniMax-H3 = the 50-step base.
+        "pika_h3": ("Pika-Labs/Pika-H3-Flex", "ca45d99f9b1d1859ffb9dc1cd6bfaaa994257f56"),
+        "h3": ("MiniMaxAI/MiniMax-H3", "12253298adb81e36757eabebb81d2ba1c0cc70cc"),
     }
-    NONCOMMERCIAL = {"wan5b_turbo"}
+    # models whose licence does not allow a normal monetised worldwide upload (checked again before publishing)
+    NONCOMMERCIAL = {
+        "wan5b_turbo": "CC BY-NC-SA 4.0 (phi thương mại)",
+        "pika_h3": "MiniMax H3 Community Licence (không áp dụng ở Mỹ, EU, Anh, Hàn; cấm hiển thị ngoài vùng đó)",
+        "h3": "MiniMax H3 Community Licence (không áp dụng ở Mỹ, EU, Anh, Hàn; cấm hiển thị ngoài vùng đó)",
+    }
+    H3_MODELS = ("pika_h3", "h3")
+    H3_W, H3_H = 1344, 768            # 16:9 at H3's native 768p canvas; the 1536x864 stills have the same shape
 
     # pictures
     STILL_W, STILL_H, STILL_STEPS = 1536, 864, 9
@@ -118,6 +131,8 @@ def _():
     # 4th value: which transformer weights. Turbo = 4 steps without CFG: about 20x fewer transformer passes than
     # 40 steps with CFG; quality on this painted style is not yet verified (compare with 5a).
     SPEED_MODES = {
+        "H3 PIKA 6 bước: chất lượng hàng đầu, khoảng 1-1,5 phút/clip (mặc định)": (6, 0.0, 0.0, "pika_h3"),
+        "H3 GỐC 50 bước: đẹp nhất, khoảng 6-9 phút/clip (cho cảnh quan trọng)": (50, 0.0, 0.0, "h3"),
         "TURBO 4 bước (nhanh nhất, thử nghiệm, giấy phép phi thương mại)": (4, 0.0, 0.0, "wan5b_turbo"),
         "Cân bằng: 40 bước + cache + CFG 60%": (40, 0.06, 0.6, "wan5b"),
         "Nhanh: 30 bước + cache mạnh + CFG 50%": (30, 0.10, 0.5, "wan5b"),
@@ -162,7 +177,8 @@ def _():
                 "live-action footage, 3D render, CGI, glossy, oversaturated, overexposed, blurry, low quality, "
                 "jpeg artifacts")
     return (AI_DISCLOSURE, AUDIO, CACHE, CLIPS, CLIP_FPS, CLIP_H, CLIP_MAX, CLIP_W, CRF, FPS, FRAME_BUCKETS,
-            GAIN_DB, GUIDANCE, HF_CACHE, LEAD_IN_S, LEXICON, MODELS, MUSIC_UPLOAD, NEGATIVE, NONCOMMERCIAL, OUT,
+            GAIN_DB, GUIDANCE, H3_H, H3_MODELS, H3_W, HF_CACHE, LEAD_IN_S, LEXICON, MODELS, MUSIC_UPLOAD, NEGATIVE,
+            NONCOMMERCIAL, OUT,
             PUNCH_PRE_S, SOURCES, SPEED, SPEED_MODES, STILLS, STILL_H, STILL_STEPS, STILL_W, STYLE, SUBTITLE, TAIL_S, TITLE, UPLOAD, VID_H,
             VID_W, VIDEO_STYLE, VIDEO_TITLE, VOICE, VOICE_LANG, WORK, XFADE_S, os)
 
@@ -645,7 +661,10 @@ def _(WORK, cgroup_memory, gpu_line, mo, sh, sys):
                 "transformers": "transformers", "accelerate": "accelerate", "safetensors": "safetensors",
                 "huggingface_hub": "huggingface_hub", "ftfy": "ftfy", "kokoro": "kokoro", "misaki": "misaki",
                 "phonemizer": "phonemizer-fork", "espeakng_loader": "espeakng-loader", "loguru": "loguru",
-                "font_source_serif_pro": "font-source-serif-pro", "font_source_sans_pro": "font-source-sans-pro"}
+                "font_source_serif_pro": "font-source-serif-pro", "font_source_sans_pro": "font-source-sans-pro",
+                # MiniMax-H3 / Pika H3 Flex need diffusers 0.43+ (modular pipelines), Qwen3-VL and peft (LoRA)
+                "peft": "peft", "diffusers.modular_pipelines.pika_h3_flex": "diffusers>=0.43",
+                "transformers.models.qwen3_vl": "transformers>=4.57"}
 
     def missing_packages():
         out = []
@@ -672,7 +691,8 @@ def _(WORK, cgroup_memory, gpu_line, mo, sh, sys):
     {sh(["df", "-h", str(WORK)])}
     ```
 
-    Cần khoảng **70 GB đĩa** (Z-Image 33 GB + Wan 5B 34 GB, có nút xóa Z-Image sau bước 3) và GPU *RTX Pro 6000*.
+    Cần khoảng **220 GB đĩa** (Z-Image 33 GB + Wan 5B 34 GB + Pika H3 Flex khoảng 150 GB; thêm khoảng 145 GB nếu
+    dùng H3 gốc) và GPU *RTX Pro 6000* 96 GB.
     Nếu dòng GPU trống: bật GPU ở nút cấu hình máy trên thanh tiêu đề rồi chạy lại ô này.
     """)
     return (missing_packages,)
@@ -696,10 +716,16 @@ def _(SPEED_MODES, mo):
     redo_in = mo.ui.text(placeholder="ví dụ: L08, L45", label="Làm lại clip của các cảnh (đổi seed)",
                          full_width=True)
     redo_btn = mo.ui.run_button(label="Làm lại các clip này", kind="neutral")
+    director_cb = mo.ui.checkbox(value=True, label="Đạo diễn AI (Qwen3-VL-32B nhìn tranh) viết kịch bản hành động, "
+                                                   "góc máy và âm thanh cho từng cảnh H3")
+    amb_pick = mo.ui.dropdown(
+        options={"Tiếng H3 khớp hình + tiếng tổng hợp nhẹ (khuyên dùng)": "both", "Chỉ tiếng H3 khớp hình": "h3",
+                 "Chỉ tiếng tổng hợp (cũ)": "synth"},
+        value="Tiếng H3 khớp hình + tiếng tổng hợp nhẹ (khuyên dùng)", label="Tiếng nền và hiệu ứng")
     sound_btn = mo.ui.run_button(label="6. Làm âm thanh và trộn", kind="success")
     render_btn = mo.ui.run_button(label="7. Dựng video cuối + kiểm tra", kind="success")
-    return (budget_in, clips_btn, dl_btn, free_zimage_btn, install_btn, narr_btn, redo_btn, redo_in, redraw_btn,
-            redraw_in, render_btn, sound_btn, steps_pick, still_btn, test_btn)
+    return (amb_pick, budget_in, clips_btn, director_cb, dl_btn, free_zimage_btn, install_btn, narr_btn, redo_btn,
+            redo_in, redraw_btn, redraw_in, render_btn, sound_btn, steps_pick, still_btn, test_btn)
 
 
 @app.cell
@@ -810,6 +836,11 @@ def _(FFMPEG, HF_CACHE, MODELS, json, subprocess, torch):
         "zimage": ["model_index.json", "scheduler/*", "text_encoder/*", "tokenizer/*", "vae/*", "transformer/*"],
         "wan5b": ["model_index.json", "scheduler/*", "text_encoder/*", "tokenizer/*", "vae/*", "transformer/*"],
         "wan5b_turbo": ["transformer/*"],     # same config as the base; VAE, tokenizer, encoder come from wan5b
+        # H3: only what the fl2va workflow loads (not transformer_ref/ for references, not the original checkpoint)
+        "pika_h3": ["*.json", "text_encoder/*", "tokenizer/*", "processor/*", "vae/*", "audio_vae/*",
+                    "transformer/*", "scheduler/*", "audio_scheduler/*", "fl2va/*"],
+        "h3": ["*.json", "text_encoder/*", "tokenizer/*", "processor/*", "vae/*", "audio_vae/*",
+               "transformer/*", "scheduler/*", "audio_scheduler/*"],
     }
 
     def snap(key):
@@ -1230,12 +1261,15 @@ def _(dl_btn, error_report, free_gb, local_snap, mo, sh, snap, time, WORK):
 
 
 @app.cell
-def _(CLIPS, CLIP_FPS, CLIP_H, CLIP_W, GUIDANCE, MODELS, NEGATIVE, SPEED_MODES, STORE, VIDEO_STYLE, WORK, Image,
-      ImageOps, cv2, free_gpu, key_of, local_snap, np, read_json, sh, snap, torch):
+def _(CACHE, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, GUIDANCE, H3_H, H3_MODELS, H3_W, HF_CACHE, LINES, MODELS, NEGATIVE,
+      SPEED_MODES, STORE, VIDEO_STYLE, WORK, Image, ImageOps, cv2, free_gpu, json, key_of, local_snap, np, read_json,
+      sf, sh, shots, snap, torch):
     # ---------------------------------------------------------------- video functions
     import threading
     from concurrent.futures import ThreadPoolExecutor
     from pathlib import Path as _P2
+
+    _BY_ID = {s["id"]: s for s in shots}
 
     torch.backends.cuda.matmul.allow_tf32 = True
     torch.backends.cudnn.allow_tf32 = True
@@ -1248,10 +1282,126 @@ def _(CLIPS, CLIP_FPS, CLIP_H, CLIP_W, GUIDANCE, MODELS, NEGATIVE, SPEED_MODES, 
     def clip_seed(s):
         return s["seed"] + 500009 * int(read_json(WORK / "clip_redo.json", {}).get(s["id"], 0))
 
+    def h3_frames(need):
+        """H3 makes 5-15 s clips: frame counts of the form 17n+5 from 124 (5.17 s) to 362. Shorter shots use the
+        first frames of a 124-frame clip; longer ones get one clip of their own length (no chaining)."""
+        n = max(124, int(need))
+        return min(362, 17 * (-(-(n - 5) // 17)) + 5)
+
+    def parts_of(s, mode):
+        return [h3_frames(s["need"])] if SPEED_MODES[mode][3] in H3_MODELS else s["parts"]
+
     def part_path(s, k, still_file, mode):
-        key = key_of(str(still_file.name), video_prompt(s), clip_seed(s), SPEED_MODES[mode], s["parts"][:k + 1],
-                     MODELS[SPEED_MODES[mode][3]][1], CLIP_W, CLIP_H, "vae-bf16")
-        return CLIPS / f"{s['id']}_p{k}_{s['parts'][k]}f_{key}.mp4"
+        parts = parts_of(s, mode)
+        model = SPEED_MODES[mode][3]
+        if model in H3_MODELS:
+            key = key_of(str(still_file.name), h3_prompt(s), clip_seed(s), SPEED_MODES[mode], parts,
+                         MODELS[model][1], H3_W, H3_H, "h3p1")
+        else:
+            key = key_of(str(still_file.name), video_prompt(s), clip_seed(s), SPEED_MODES[mode], parts[:k + 1],
+                         MODELS[model][1], CLIP_W, CLIP_H, "vae-bf16")
+        return CLIPS / f"{s['id']}_p{k}_{parts[k]}f_{key}.mp4"
+
+    # ---- MiniMax-H3 / Pika H3 Flex prompts (the structured format from H3's prompt-writing guide)
+    H3_STYLE = ("2D-animated, a hand-painted illustration in the flat, graphic style of ancient Dong Son bronze-drum "
+                "art, earthy ochre, bronze, indigo and moss-green colours with visible brush texture and paper grain, "
+                "never photorealistic and never 3D")
+    SOUND_WORDS = {
+        "thunder_close": "A sharp crack of thunder breaks overhead.",
+        "thunder_distant": "Thunder rolls far away.",
+        "thunder_rain": "Thunder rolls over heavy rain.",
+        "rain_burst": "Heavy rain hammers down.",
+        "wind_rain": "Strong wind drives the rain and whips the bamboo.",
+        "flood_surge": "Flood water rushes and roars.",
+        "water_recede": "Water drains away with a low gurgle.",
+        "bronze_drum": "Bronze drums are struck in a steady, booming rhythm.",
+        "drums_distant": "Bronze drums beat in the distance.",
+        "rumble": "A deep rumble of shifting earth and rock.",
+    }
+
+    def _director_src(s):
+        """What a directed prompt was written from: if the script or the start frame changes, it is rewritten."""
+        return key_of(s["picture"], s["motion"], LINES[s["line"] - 1]["text"], s["need"], "dir1")
+
+    def h3_prompt(s):
+        d = read_json(WORK / "h3_prompts.json", {}).get(s["id"])
+        if d and d.get("src") == _director_src(s) and d.get("prompt"):
+            return d["prompt"]
+        return h3_template_prompt(s)
+
+    def _shot_picture(s):
+        pic = s["picture"]
+        return _BY_ID.get(s["still_id"], {}).get("picture", "the scene") if pic.startswith("@") else pic
+
+    def director_brief(s):
+        """Instructions for the Qwen3-VL-32B conditioner, used as a film director that looks at the start frame."""
+        i = s["line"] - 1
+        prev_t = LINES[i - 1]["text"] if i > 0 else "(the film begins)"
+        next_t = LINES[i + 1]["text"] if i + 1 < len(LINES) else "(the film ends)"
+        shown = s["need"] / 24.0
+        sounds = [SOUND_WORDS[x] for x in LINES[i]["sfx"] if x in SOUND_WORDS]
+        return (
+            "You are the director of a cinematic animated documentary that retells the Vietnamese legend of Son Tinh "
+            "(the mountain spirit) and Thuy Tinh (the water spirit) in the painted style of ancient Dong Son "
+            "bronze-drum art. The image is the exact first frame of the next clip. A narrator speaks over it; the "
+            "clip itself has no speech.\n\n"
+            f"Narration just before: {prev_t}\nNarration over this clip: {LINES[i]['text']}\n"
+            f"Narration right after: {next_t}\nStory intensity (1 calm - 5 violent battle): {LINES[i]['int']}\n"
+            f"What the frame shows: {_shot_picture(s).rstrip('. ')}.\nPlanned motion: {s['motion']}\n"
+            f"Sound hints: {' '.join(sounds) or 'none'}\n"
+            f"Only the first {shown:.1f} seconds of this 5-second clip will be shown, so the main action must start "
+            "at once.\n\n"
+            "Write the clip as a real film shot in which the characters, animals and elements PERFORM clear, "
+            "continuous, physically convincing full-body actions that show this moment of the story (walking, "
+            "turning, raising arms, striking drums, waves rising and crashing, mountains lifting) - not just hair "
+            "moving or a slow camera drift. Describe 2 to 4 beats in time order with the approximate second each "
+            "starts. Use one camera move written as natural English (push in, pull out, pan, truck, tilt, pedestal, "
+            "arc shot, tracking shot, static shot, shake) with amplitude and speed, matched to the intensity. Keep "
+            "the people, clothing, colours, composition and painted Dong Son style of the image; never "
+            "photorealistic, never 3D, no on-screen text, nobody speaks.\n\n"
+            "Answer with exactly three paragraphs and nothing else:\n"
+            "integrated_multimodal_description: [Shot 1] 2D-animated, hand-painted Dong Son bronze-drum style, "
+            "<the shot, starting from the image, 80-150 words>\n"
+            "overall_soundscape: <2-4 sentences of vivid synchronized diegetic sound for each action: footsteps, "
+            "cloth, water, wind, thunder, drums, animals, crowd breathing; end with 'No speech.'>\n"
+            "non_diegetic_music: N/A")
+
+    def parse_director(text):
+        """Turn the director's answer into an H3 prompt; None if it does not have the three fields."""
+        import re
+        f = {}
+        for name in ("integrated_multimodal_description", "overall_soundscape", "non_diegetic_music"):
+            m = re.search(name + r"\s*:\s*(.+?)(?=\n\s*(integrated_multimodal_description|overall_soundscape|"
+                                 r"non_diegetic_music)\s*:|\Z)", text, re.S)
+            if not m:
+                return None
+            f[name] = " ".join(m.group(1).split())
+        desc = f["integrated_multimodal_description"]
+        if not desc.startswith("[Shot 1]"):
+            desc = "[Shot 1] " + desc
+        if len(desc) < 120:
+            return None
+        return ("For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully "
+                f"referenced.\n\nintegrated_multimodal_description: {desc}\n\n"
+                f"overall_soundscape: {f['overall_soundscape']}\n\nnon_diegetic_music: N/A")
+
+    def h3_template_prompt(s):
+        by = _BY_ID
+        pic = s["picture"]
+        if pic.startswith("@"):
+            pic = by.get(s["still_id"], {}).get("picture", "the scene")
+        ln = LINES[s["line"] - 1]
+        sounds = [SOUND_WORDS[x] for x in ln["sfx"] if x in SOUND_WORDS]
+        base = ("Steady rain falls and water moves nearby." if ln["sec"] in (1, 4, 7)
+                else "Quiet natural ambience that fits the scene: soft wind and distant birds.")
+        return ("For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully "
+                "referenced.\n\n"
+                f"integrated_multimodal_description: [Shot 1] {H3_STYLE}. Begin with the supplied image: "
+                f"{pic.rstrip('. ')}. Preserve the characters, their clothing and colours, the composition and the "
+                f"painted style of the image. {s['motion'].rstrip('. ')}. The motion is continuous in one shot "
+                "without cuts. Nobody speaks and there is no on-screen text.\n\n"
+                f"overall_soundscape: {' '.join([base] + sounds)} No speech.\n\n"
+                "non_diegetic_music: N/A")
 
     class GpuSampler:
         """Reads nvidia-smi every 2 s while a clip is generated: average compute use (%) and memory (MiB)."""
@@ -1302,7 +1452,7 @@ def _(CLIPS, CLIP_FPS, CLIP_H, CLIP_W, GUIDANCE, MODELS, NEGATIVE, SPEED_MODES, 
     def load_video_pipe():
         if "video" in STORE:
             return STORE["video"]
-        free_gpu("zimage", "tts")
+        free_gpu("zimage", "tts", "h3_gen", "h3_gen_model")
         from diffusers import AutoencoderKLWan, WanImageToVideoPipeline, WanTransformer3DModel
         from transformers import AutoTokenizer
         p = local_snap("wan5b")
@@ -1430,17 +1580,197 @@ def _(CLIPS, CLIP_FPS, CLIP_H, CLIP_W, GUIDANCE, MODELS, NEGATIVE, SPEED_MODES, 
         return path, wall, gs.util(), note
 
     def shot_parts_on_disk(s, still_file, mode):
-        return [part_path(s, k, still_file, mode) for k in range(len(s["parts"]))]
+        return [part_path(s, k, still_file, mode) for k in range(len(parts_of(s, mode)))]
+
+    # ---- MiniMax-H3 / Pika H3 Flex, in two phases because the 62 GB Qwen3-VL conditioner and the 62 GB
+    # transformer do not fit the 96 GB card together and the machine has only 32 GB of RAM:
+    #   A. conditioner alone on the GPU: encode every (prompt, start frame) once, keep the embeddings on disk;
+    #   B. conditioner freed, transformer + VAEs on the GPU: generate the clips (video + synchronized audio).
+    def _h3_split(model):
+        import copy
+        from diffusers import ModularPipeline
+        from diffusers.modular_pipelines import SequentialPipelineBlocks
+        repo, rev = MODELS[model]
+        full = ModularPipeline.from_pretrained(repo, revision=rev, cache_dir=str(HF_CACHE), workflow="fl2va")
+        sub = full.blocks.sub_blocks
+        heads = [k.split(".")[0] for k in sub]
+        if "text_encoder" not in heads:
+            raise RuntimeError(f"Không thấy bước text_encoder trong H3 ({list(sub)}); diffusers đã đổi cấu trúc.")
+        enc = {k: copy.deepcopy(v) for k, v in sub.items() if k.split(".")[0] in ("before_encode", "text_encoder")}
+        gen = {k: copy.deepcopy(v) for k, v in sub.items() if k.split(".")[0] != "text_encoder"}
+        return (type(full), SequentialPipelineBlocks.from_blocks_dict(enc),
+                SequentialPipelineBlocks.from_blocks_dict(gen), list(sub))
+
+    def _h3_load(cls, blocks, model, names, dtype):
+        repo, rev = MODELS[model]
+        p = cls(blocks=blocks, pretrained_model_name_or_path=repo, revision=rev, cache_dir=str(HF_CACHE))
+        # device_map="cuda" streams each weight file straight to the GPU (never through the 32 GB of RAM)
+        p.load_components(dtype=dtype, device_map={n: "cuda" for n in names}, revision=rev,
+                          cache_dir=str(HF_CACHE))
+        missing = [n for n in names if getattr(p, n, None) is None]
+        if missing:     # load_components only logs a warning when a component fails
+            raise RuntimeError(f"H3: không nạp được {missing} (xem log ở trên ô).")
+        return p
+
+    def _h3_emb_path(s, still_file, mode):
+        model = SPEED_MODES[mode][3]
+        k = key_of(str(still_file.name), h3_prompt(s), MODELS[model][1], H3_W, H3_H, "emb1")
+        return CACHE / "h3emb" / f"{s['id']}_{model}_{k}.pt"
+
+    def _h3_image(still_file):
+        return ImageOps.fit(Image.open(still_file).convert("RGB"), (H3_W, H3_H), Image.LANCZOS)
+
+    def _direct(enc, s, still):
+        """One directed prompt from the Qwen3-VL-32B conditioner looking at the start frame (greedy decoding)."""
+        tv, proc = enc.text_encoder, enc.processor
+        img = ImageOps.fit(Image.open(still).convert("RGB"), (896, 504), Image.LANCZOS)
+        msgs = [{"role": "user", "content": [{"type": "image", "image": img},
+                                             {"type": "text", "text": director_brief(s)}]}]
+        inp = proc.apply_chat_template(msgs, tokenize=True, add_generation_prompt=True, return_dict=True,
+                                       return_tensors="pt").to(tv.device)
+        out = tv.generate(**inp, max_new_tokens=520, do_sample=False, repetition_penalty=1.05)
+        return proc.batch_decode(out[:, inp["input_ids"].shape[1]:], skip_special_tokens=True)[0]
+
+    def h3_run(todo, still_file_of, mode, progress=None, deadline=None, on_clip=None, direct=True, status=None):
+        """Make the H3 clips of the shots in `todo` (skips those on disk). Returns (made, note).
+        With `direct`, shots without a directed prompt first get one from the conditioner (saved to
+        avp_full/h3_prompts.json, which can be edited by hand: an edited prompt is used as it is)."""
+        import time as _clock
+        model = SPEED_MODES[mode][3]
+        steps = SPEED_MODES[mode][0]
+        prompts = read_json(WORK / "h3_prompts.json", {})
+        need_dir = [s for s in todo if direct and (prompts.get(s["id"], {}).get("src") != _director_src(s))]
+        todo = [s for s in todo if s in need_dir or not part_path(s, 0, still_file_of(s), mode).exists()]
+        if not todo:
+            return 0, ""
+        free_gpu("video", "video_tr", "zimage", "tts", "embeds")
+        t0 = _clock.perf_counter()
+        if status:
+            status(f"Tải model {MODELS[model][0]} (lần đầu khoảng 150 GB)...")
+        snap(model)                                   # about 150 GB the first time (a few minutes on molab)
+        dl_s = _clock.perf_counter() - t0
+        cls, enc_b, gen_b, names = _h3_split(model)
+        (CACHE / "h3emb").mkdir(parents=True, exist_ok=True)
+
+        # phase A: direct, then encode
+        need_emb = [s for s in todo if s in need_dir or not _h3_emb_path(s, still_file_of(s), mode).exists()]
+        n_dir, n_bad = 0, 0
+        if need_emb:
+            free_gpu("h3_gen", "h3_gen_model")
+            enc = _h3_load(cls, enc_b, model, ["text_encoder"], torch.bfloat16)
+            with torch.inference_mode():
+                for k, s in enumerate(need_dir):
+                    if status:
+                        status(f"Đạo diễn viết kịch bản cảnh {s['id']} ({k + 1}/{len(need_dir)})...")
+                    raw = _direct(enc, s, still_file_of(s))
+                    p = parse_director(raw)
+                    n_dir += 1
+                    n_bad += p is None
+                    prompts[s["id"]] = {"src": _director_src(s), "prompt": p or h3_template_prompt(s), "raw": raw}
+                    (WORK / "h3_prompts.json").write_text(json.dumps(prompts, ensure_ascii=False, indent=1),
+                                                          encoding="utf-8")
+                need_emb = [s for s in todo if not _h3_emb_path(s, still_file_of(s), mode).exists()]
+                for k, s in enumerate(need_emb):
+                    if status:
+                        status(f"Mã hóa prompt + tranh {s['id']} ({k + 1}/{len(need_emb)})...")
+                    o = enc(prompt=h3_prompt(s), image=_h3_image(still_file_of(s)), height=H3_H, width=H3_W,
+                            num_frames=parts_of(s, mode)[0], output=["prompt_embeds", "text_token_tags"])
+                    torch.save({k2: v.detach().to("cpu") for k2, v in o.items()},
+                               _h3_emb_path(s, still_file_of(s), mode))
+            del enc
+            free_gpu("none")
+        todo = [s for s in todo if not part_path(s, 0, still_file_of(s), mode).exists()]
+        if status:
+            status(f"Nạp model video {MODELS[model][0]}..." if todo else "Xong.")
+
+        # phase B
+        if not todo:
+            return 0, (f"Đạo diễn đã viết {n_dir} kịch bản cảnh. " if n_dir else "")
+        if STORE.get("h3_gen_model") != model or "h3_gen" not in STORE:
+            free_gpu("h3_gen")
+            gen = _h3_load(cls, gen_b, model, ["transformer", "vae", "audio_vae"],
+                           {"vae": torch.float32, "audio_vae": torch.float32, "default": torch.bfloat16})
+            if model == "pika_h3":
+                repo, rev = MODELS[model]
+                gen.load_lora_weights(repo, weight_name="fl2va/adapter.safetensors", revision=rev,
+                                      cache_dir=str(HF_CACHE))
+            STORE["h3_gen"], STORE["h3_gen_model"] = gen, model
+        gen = STORE["h3_gen"]
+        made = 0
+        for s in todo:
+            if deadline and _clock.time() > deadline:
+                return made, "Hết thời gian của lần chạy này: bấm lại để làm tiếp (clip đã xong được giữ)."
+            still = still_file_of(s)
+            path = part_path(s, 0, still, mode)
+            nf = parts_of(s, mode)[0]
+            e = torch.load(_h3_emb_path(s, still, mode))
+            extra = {} if model == "pika_h3" else {"num_inference_steps": steps}
+            torch.cuda.reset_peak_memory_stats()
+            t1 = _clock.perf_counter()
+            for attempt in (0, 1):
+                try:
+                    with GpuSampler() as gs, torch.inference_mode():
+                        r = gen(prompt=h3_prompt(s), image=_h3_image(still), height=H3_H, width=H3_W,
+                                num_frames=nf, prompt_embeds=e["prompt_embeds"].to("cuda"),
+                                text_token_tags=e["text_token_tags"].to("cuda"),
+                                generator=torch.Generator("cuda").manual_seed(clip_seed(s)), output_type="np",
+                                output=["videos", "audio", "sampling_rate"], **extra)
+                    break
+                except torch.OutOfMemoryError:
+                    # the fp32 video VAE (about 19 GB) is the one thing that can go: decode in bf16 instead
+                    if attempt or gen.vae.dtype != torch.float32:
+                        raise
+                    free_gpu("none")
+                    gen.vae.to(torch.bfloat16)
+                    STORE["h3_note"] = "Thiếu VRAM khi giải mã: VAE chuyển sang bf16. "
+            wall = _clock.perf_counter() - t1
+            v = r["videos"][0] if isinstance(r["videos"], (list, tuple)) else r["videos"]
+            if hasattr(v, "detach"):
+                v = v.detach().float().cpu().numpy()
+            v = np.asarray(v)
+            if v.ndim == 5:
+                v = v[0]
+            if v.dtype != np.uint8:
+                v = (np.clip(v, 0, 1) * 255).round().astype("uint8")
+            u8 = list(v)
+            a = r.get("audio")
+            if a is not None:
+                a = a.detach().float().cpu().numpy() if hasattr(a, "detach") else np.asarray(a)
+                a = a.reshape(-1, a.shape[-1]).T if a.ndim >= 2 else a        # -> (samples, channels)
+                sf.write(path.with_suffix(".wav"), np.clip(a, -1, 1), int(r.get("sampling_rate") or 32000),
+                         subtype="FLOAT")
+            STORE["pending"].append(_writer().submit(write_mp4, u8, path, 24))
+            made += 1
+            if on_clip:
+                on_clip(s, nf, wall, gs.util(), torch.cuda.max_memory_allocated() / 2**30)
+            if progress:
+                progress.update()
+        flush_writes()
+        note = (f"Tải model mất {dl_s:.0f} s. " if dl_s > 30 else "") + STORE.pop("h3_note", "")
+        if n_dir:
+            note += f"Đạo diễn đã viết {n_dir} kịch bản cảnh" + (f" ({n_bad} hỏng định dạng, dùng mẫu)" if n_bad
+                                                                  else "") + ". "
+        return made, note
+
+    def clip_audio_files(s, still_file):
+        """The H3 soundtrack of a shot's clip, if a clip with sound exists (any H3 mode)."""
+        for m in SPEED_MODES:
+            if SPEED_MODES[m][3] in H3_MODELS:
+                w = part_path(s, 0, still_file, m).with_suffix(".wav")
+                if w.exists() and part_path(s, 0, still_file, m).exists():
+                    return w
+        return None
 
     _writer()
-    return (clip_seed, encode_prompts, flush_writes, make_clip_part, read_frames, shot_parts_on_disk,
-            video_prompt)
+    return (clip_audio_files, clip_seed, encode_prompts, flush_writes, h3_prompt, h3_run, make_clip_part,
+            parts_of, read_frames, shot_parts_on_disk, video_prompt)
 
 
 @app.cell
-def _(CLIPS, CLIP_FPS, SPEED_MODES, UPLOAD, WORK, budget_in, clips_btn, encode_prompts, error_report, flush_writes,
-      gpu_line, json, log_event, make_clip_part, mo, read_json, redo_btn, redo_in, shot_parts_on_disk, shots,
-      steps_pick, still_path, test_btn, time, torch, video_prompt):
+def _(CLIPS, CLIP_FPS, H3_MODELS, SPEED_MODES, UPLOAD, WORK, budget_in, clips_btn, director_cb, encode_prompts,
+      error_report, flush_writes, gpu_line, h3_prompt, h3_run, json, log_event, make_clip_part, mo, parts_of,
+      read_json, redo_btn, redo_in, shot_parts_on_disk, shots, steps_pick, still_path, test_btn, time, torch,
+      video_prompt):
     # ---------------------------------------------------------------- 5. clips
     _by = {s["id"]: s for s in shots}
     _steps = steps_pick.value                      # speed-mode name
@@ -1472,28 +1802,44 @@ def _(CLIPS, CLIP_FPS, SPEED_MODES, UPLOAD, WORK, budget_in, clips_btn, encode_p
         mo.stop(bool(_missing_stills), mo.md(f"**Thiếu tranh khởi đầu cho:** {', '.join(_missing_stills)}. "
                                              "Làm bước 3 trước."))
         _deadline = time.time() + 60 * float(budget_in.value)
+
+        def _on_clip(s, nf, wall, util, vram):
+            log_event(stage="clip", shot=s["id"], part=0, frames=nf, mode=_cfg, wall_s=round(wall, 1),
+                      peak_vram_gib=round(vram, 1), gpu_util=util)
+            _rows.append(f"| {s['id']} | {nf} | {wall:.0f} s | {vram:.1f} GiB | "
+                         f"{'' if util is None else str(util) + ' %'} |")
+            _prev.append(s)
+
         try:
-            _emb = encode_prompts([video_prompt(s) for s in _run])
-            with mo.status.progress_bar(total=sum(len(s["parts"]) for s in _run), title="Đang tạo clip",
-                                        show_eta=True, show_rate=True) as _bar:
-                for _s in _run:
-                    if time.time() > _deadline:
-                        _msg = "Hết thời gian của lần chạy này: bấm 5b lần nữa để làm tiếp (clip đã xong được giữ)."
-                        break
-                    for _k in range(len(_s["parts"])):
-                        torch.cuda.reset_peak_memory_stats()
-                        _p, _wall, _util, _note = make_clip_part(_s, _k, _still_file(_s), _steps, _emb)
-                        if _note and _note not in _msg:
-                            _msg += _note + " "
-                        if _wall:
-                            _vram = torch.cuda.max_memory_allocated() / 2**30
-                            log_event(stage="clip", shot=_s["id"], part=_k, frames=_s["parts"][_k], mode=_cfg,
-                                      wall_s=round(_wall, 1), peak_vram_gib=round(_vram, 1), gpu_util=_util)
-                            _rows.append(f"| {_s['id']} p{_k} | {_s['parts'][_k]} | {_wall:.0f} s | {_vram:.1f} GiB "
-                                         f"| {'' if _util is None else str(_util) + ' %'} |")
-                        _bar.update()
-                    _prev.append(_s)
-            flush_writes()
+            if _cfg[3] in H3_MODELS:
+                with mo.status.progress_bar(total=len(_run), title="Đang tạo clip H3", show_eta=True,
+                                            show_rate=True) as _bar:
+                    _n, _note = h3_run(_run, _still_file, _steps, progress=_bar, deadline=_deadline,
+                                       on_clip=_on_clip, direct=director_cb.value,
+                                       status=lambda t: _bar.update(increment=0, subtitle=t))
+                _msg += _note
+            else:
+                _emb = encode_prompts([video_prompt(s) for s in _run])
+                with mo.status.progress_bar(total=sum(len(s["parts"]) for s in _run), title="Đang tạo clip",
+                                            show_eta=True, show_rate=True) as _bar:
+                    for _s in _run:
+                        if time.time() > _deadline:
+                            _msg = "Hết thời gian của lần chạy này: bấm 5b lần nữa để làm tiếp (clip đã xong được giữ)."
+                            break
+                        for _k in range(len(_s["parts"])):
+                            torch.cuda.reset_peak_memory_stats()
+                            _p, _wall, _util, _note = make_clip_part(_s, _k, _still_file(_s), _steps, _emb)
+                            if _note and _note not in _msg:
+                                _msg += _note + " "
+                            if _wall:
+                                _vram = torch.cuda.max_memory_allocated() / 2**30
+                                log_event(stage="clip", shot=_s["id"], part=_k, frames=_s["parts"][_k], mode=_cfg,
+                                          wall_s=round(_wall, 1), peak_vram_gib=round(_vram, 1), gpu_util=_util)
+                                _rows.append(f"| {_s['id']} p{_k} | {_s['parts'][_k]} | {_wall:.0f} s | {_vram:.1f} GiB "
+                                             f"| {'' if _util is None else str(_util) + ' %'} |")
+                            _bar.update()
+                        _prev.append(_s)
+                flush_writes()
         except Exception:
             mo.stop(True, error_report("clips"))
 
@@ -1504,7 +1850,7 @@ def _(CLIPS, CLIP_FPS, SPEED_MODES, UPLOAD, WORK, budget_in, clips_btn, encode_p
     _spf = (sum(r["wall_s"] for r in _log) / sum(r["frames"] for r in _log)) if _log else None
     _utils = [r["gpu_util"] for r in _log if r.get("gpu_util") is not None]
     _left = [s for s in shots if not _done(s)]
-    _left_frames = sum(sum(s["parts"]) for s in _left)
+    _left_frames = sum(sum(parts_of(s, _steps)) for s in _left)
     if _spf:
         _u = f", GPU bận trung bình **{sum(_utils) / len(_utils):.0f} %**" if _utils else ""
         _proj = (f"Chế độ *{_steps}*: đo được **{_spf:.2f} giây cho mỗi khung hình** ({_spf * 121 / 60:.1f} phút cho "
@@ -1513,20 +1859,27 @@ def _(CLIPS, CLIP_FPS, SPEED_MODES, UPLOAD, WORK, budget_in, clips_btn, encode_p
     else:
         _proj = "Chưa có số đo cho chế độ này: bấm **5a** trước."
     _vids = []
-    for _s in (_prev or [])[-3:]:
+    _show = (_prev or [s for s in shots if s["id"] in ("L08", "L45", "L49")])[-3:]
+    for _s in _show:
         _f = shot_parts_on_disk(_s, _still_file(_s), _steps)[0]
         if _f.exists():
-            _vids.append(mo.vstack([mo.md(f"**{_s['id']}**"), mo.video(src=_f.read_bytes(), controls=True, loop=True,
-                                                                        width=420)]))
+            _items = [mo.md(f"**{_s['id']}**"), mo.video(src=_f.read_bytes(), controls=True, loop=True, width=420)]
+            if _f.with_suffix(".wav").exists():
+                _items.append(mo.audio(src=_f.with_suffix(".wav").read_bytes()))
+            if _cfg[3] in H3_MODELS:
+                _items.append(mo.accordion({"Kịch bản đạo diễn": mo.md(f"```text\n{h3_prompt(_s)}\n```")}))
+            _vids.append(mo.vstack(_items))
     _ = (CLIPS, CLIP_FPS, UPLOAD)
     mo.vstack([
-        mo.md("## 5. Clip chuyển động (Wan2.2-TI2V-5B, 1280×704, 24 khung/giây)\n\nBấm **5a** để thử 3 cảnh khó "
-              "(Thủy Tinh trong bão, lũ tràn đồng, Sơn Tinh nâng núi) và đo thời gian. Muốn so sánh thì chạy 5a ở chế "
-              "độ **TURBO** rồi đổi sang **Cân bằng** và chạy 5a lần nữa (clip mỗi chế độ được lưu riêng). Ưng chất "
-              "lượng thì bấm **5b**; "
-              "mỗi lần bấm chạy tối đa số phút đã chọn, rồi bấm lại để làm tiếp. Clip xong được lưu ngay, không mất "
-              "khi ô bị dừng."),
-        mo.hstack([steps_pick, budget_in]), mo.hstack([test_btn, clips_btn]), mo.hstack([redo_in, redo_btn]),
+        mo.md("## 5. Clip chuyển động\n\nMặc định là **H3 PIKA 6 bước** (MiniMax-H3 + Pika H3 Flex: hình 1344×768, "
+              "24 khung/giây, kèm âm thanh khớp hình). Lần đầu tự tải khoảng 150 GB, rồi **đạo diễn AI** "
+              "(Qwen3-VL-32B) nhìn từng tranh và viết kịch bản hành động, góc máy, âm thanh cho từng cảnh; kịch bản "
+              "lưu ở `avp_full/h3_prompts.json`, sửa tay được (bản sửa được dùng nguyên văn).\n\nBấm **5a** để thử "
+              "3 cảnh khó (Thủy Tinh trong bão, lũ tràn đồng, Sơn Tinh nâng núi) và đo thời gian. Ưng thì bấm "
+              "**5b**; mỗi lần bấm chạy tối đa số phút đã chọn, rồi bấm lại để làm tiếp. Clip xong được lưu ngay, "
+              "không mất khi ô bị dừng. Các chế độ Wan cũ vẫn giữ để so sánh."),
+        mo.hstack([steps_pick, budget_in]), director_cb, mo.hstack([test_btn, clips_btn]),
+        mo.hstack([redo_in, redo_btn]),
         mo.md(_msg), mo.md(_proj),
         mo.md(f"Đã xong **{len(shots) - len(_left)}/{len(shots)}** cảnh. GPU: `{gpu_line()}`"),
         mo.md("| Clip | Khung | Thời gian | VRAM đỉnh | GPU bận |\n|---|---|---|---|---|\n" + "\n".join(_rows))
@@ -1825,7 +2178,42 @@ def _(AUDIO, FFMPEG, LINES, MUSIC_UPLOAD, SFX, SR, ambience_bed, json, loudness,
         sf.write(p, np.clip(x, -1, 1), SR, subtype="FLOAT")
         return loudness(p)["I"]
 
-    def build_mix(narration):
+    def _resample(x, sr_in):
+        """(n, ch) float32 at sr_in -> 48 kHz stereo (linear; the H3 soundtrack is 32 kHz, no content above 16 kHz)."""
+        x = np.asarray(x, np.float32)
+        if x.ndim == 1:
+            x = x[:, None]
+        if x.shape[1] == 1:
+            x = np.repeat(x, 2, axis=1)
+        if sr_in == SR:
+            return x[:, :2]
+        t_out = np.arange(int(len(x) * SR / sr_in)) / SR
+        t_in = np.arange(len(x)) / sr_in
+        return np.stack([np.interp(t_out, t_in, x[:, c]) for c in range(2)], axis=1).astype(np.float32)
+
+    def h3_bed(n, clip_audio):
+        """The H3 soundtracks laid on the timeline: each shot's sound starts with its picture, runs as long as the
+        shot is on screen (plus its dissolve tail) and is crossfaded with 80 ms ramps."""
+        bed = np.zeros((n, 2), np.float32)
+        used = 0
+        for start_s, dur_s, wav in clip_audio:
+            try:
+                x, sr_in = sf.read(str(wav), dtype="float32", always_2d=True)
+            except Exception:
+                continue
+            x = _resample(x, sr_in)[: int((dur_s + 0.3) * SR)]
+            r = min(len(x) // 2, int(0.08 * SR))
+            if r:
+                ramp = np.linspace(0, 1, r, dtype=np.float32)[:, None]
+                x[:r] *= ramp
+                x[-r:] *= ramp[::-1]
+            i0 = int(max(0.0, start_s) * SR)
+            m = max(0, min(len(x), n - i0))
+            bed[i0:i0 + m] += x[:m]
+            used += 1
+        return bed, used
+
+    def build_mix(narration, amb_mode="synth", clip_audio=()):
         total = narration["total_s"]
         n = int(np.ceil(total * SR))
         voice = sf.read(narration["wav"], dtype="float32")[0]
@@ -1881,6 +2269,19 @@ def _(AUDIO, FFMPEG, LINES, MUSIC_UPLOAD, SFX, SR, ambience_bed, json, loudness,
         music *= 10 ** ((lv - 20.0 - _lufs(music, "music")) / 20)
         amb *= 10 ** ((lv - 31.0 - _lufs(amb, "amb")) / 20)
         fx *= 10 ** ((lv - 9.0 - _lufs(fx, "fx")) / 20)
+        # H3's own synchronized soundtrack (rain on the roofs in the shot, the drums being struck, the flood...):
+        # 17 LU under the voice and ducked with the music; in "h3" mode it replaces the synthetic ambience and
+        # effects, in "both" mode those stay but quieter
+        h3, h3_used = (h3_bed(n, clip_audio) if amb_mode in ("both", "h3") and clip_audio
+                       else (np.zeros((n, 2), np.float32), 0))
+        if h3_used:
+            h3 *= 10 ** ((lv - 17.0 - _lufs(h3, "h3")) / 20)
+            if amb_mode == "h3":
+                amb *= 0.0
+                fx *= 0.0
+            else:
+                amb *= 10 ** (-6 / 20)
+                fx *= 10 ** (-5 / 20)
         # ducking: music and ambience dip 7 dB while the voice speaks (80 ms attack, 600 ms release)
         hop = int(0.01 * SR)
         e = np.sqrt(np.convolve(voice ** 2, np.ones(hop * 3) / (hop * 3), mode="same"))[::hop]
@@ -1894,7 +2295,7 @@ def _(AUDIO, FFMPEG, LINES, MUSIC_UPLOAD, SFX, SR, ambience_bed, json, loudness,
             cur = cur + (target - cur) * coef
             g[k] = cur
         g = np.interp(np.arange(n) / hop, np.arange(len(g)), g).astype(np.float32)[:, None]
-        mix = v2 + (music + amb) * g + fx
+        mix = v2 + (music + amb) * g + fx + h3 * np.sqrt(g)       # the scene sound dips less than the music
         mix_path = AUDIO / "mix_float.wav"
         sf.write(mix_path, mix, SR, subtype="FLOAT")
         m = loudness(mix_path)
@@ -1905,7 +2306,7 @@ def _(AUDIO, FFMPEG, LINES, MUSIC_UPLOAD, SFX, SR, ambience_bed, json, loudness,
         run_ffmpeg(["-i", mix_path, "-af", af, "-ar", SR, "-ac", 2, "-c:a", "pcm_s24le", dst])
         after = loudness(dst)
         info = {"mix": str(dst), "loudness": after, "music": music_src, "sfx": placed,
-                "voice_lufs": lv, "sections": spans}
+                "voice_lufs": lv, "sections": spans, "h3_sound_shots": h3_used, "amb_mode": amb_mode}
         (AUDIO / "mix.json").write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
         return info
 
@@ -1914,14 +2315,21 @@ def _(AUDIO, FFMPEG, LINES, MUSIC_UPLOAD, SFX, SR, ambience_bed, json, loudness,
 
 
 @app.cell
-def _(AUDIO, MUSIC_UPLOAD, build_mix, error_report, mo, narration, read_json, sound_btn):
+def _(AUDIO, MUSIC_UPLOAD, amb_pick, build_mix, clip_audio_files, error_report, mo, narration, read_json, shots,
+      sound_btn, still_path):
     # ---------------------------------------------------------------- 6. sound
     mo.stop(narration is None, mo.md("## 6. Âm thanh\n\n_Làm bước 1 trước._"))
     mix_info = None
+    _by = {s["id"]: s for s in shots}
+    _clip_audio = []
+    for _s in shots:
+        _w = clip_audio_files(_s, still_path(_by, _s["still_id"]))
+        if _w is not None:
+            _clip_audio.append((_s["start"], _s["need"] / 24.0, _w))
     if sound_btn.value:
         try:
             with mo.status.spinner(title="Đang tổng hợp nhạc, tiếng môi trường, hiệu ứng và trộn..."):
-                mix_info = build_mix(narration)
+                mix_info = build_mix(narration, amb_pick.value, _clip_audio)
         except Exception:
             mo.stop(True, error_report("sound"))
     elif (AUDIO / "mix.json").exists():
@@ -1930,7 +2338,8 @@ def _(AUDIO, MUSIC_UPLOAD, build_mix, error_report, mo, narration, read_json, so
         _l = mix_info["loudness"]
         _out = mo.vstack([
             mo.md(f"Trộn xong: **{_l['I']:.1f} LUFS**, đỉnh thật **{_l['TP']:.1f} dBTP**, LRA {_l['LRA']:.1f}. "
-                  f"Nhạc: {mix_info['music']}. {len(mix_info['sfx'])} hiệu ứng."),
+                  f"Nhạc: {mix_info['music']}. {len(mix_info['sfx'])} hiệu ứng tổng hợp, "
+                  f"{mix_info.get('h3_sound_shots', 0)} cảnh dùng tiếng H3 khớp hình."),
             mo.audio(src=open(mix_info["mix"], "rb").read()),
         ])
     else:
@@ -1940,8 +2349,9 @@ def _(AUDIO, MUSIC_UPLOAD, build_mix, error_report, mo, narration, read_json, so
               "(không bản quyền bên thứ ba). Nhạc tự tổng hợp nghe đơn giản; muốn nhạc hay hơn thì tải nhạc của bạn "
               f"vào `{MUSIC_UPLOAD.name}/`: một file cho cả tập, hoặc `sec1.mp3` … `sec7.mp3` cho từng phần (nhạc "
               "từ YouTube Audio Library được phép dùng trong video bật kiếm tiền). Giọng đọc luôn rõ: nhạc tự hạ "
-              "7 dB khi có lời."),
-        sound_btn, _out,
+              f"7 dB khi có lời.\n\nClip H3 có sẵn tiếng khớp hình (mưa, sấm, trống, nước lũ đúng lúc trong cảnh): "
+              f"hiện có **{len(_clip_audio)}/{len(shots)}** cảnh có tiếng H3."),
+        amb_pick, sound_btn, _out,
     ])
     return (mix_info,)
 
@@ -2043,15 +2453,13 @@ def _(AI_DISCLOSURE, CLIP_FPS, CRF, FFMPEG, FONT_BOLD, FONT_SUB, FONT_TITLE, FPS
         bg.save(path, "JPEG", quality=92)
 
     def _fit_frame(f):
-        """1280x704 clip frame -> 1920x1080: scale by height, crop the sides, light sharpening."""
+        """Clip frame (1280x704 Wan or 1344x768 H3) -> 1920x1080: scale to cover, centre-crop, light sharpening."""
         h, w = f.shape[:2]
-        s = VID_H / h
-        nw = int(round(w * s))
-        g = cv2.resize(f, (nw, VID_H), interpolation=cv2.INTER_LANCZOS4)
-        x0 = max(0, (nw - VID_W) // 2)
-        g = g[:, x0:x0 + VID_W]
-        if g.shape[1] < VID_W:
-            g = cv2.resize(g, (VID_W, VID_H), interpolation=cv2.INTER_LANCZOS4)
+        s = max(VID_H / h, VID_W / w)
+        nw, nh = max(VID_W, int(round(w * s))), max(VID_H, int(round(h * s)))
+        g = cv2.resize(f, (nw, nh), interpolation=cv2.INTER_LANCZOS4)
+        x0, y0 = (nw - VID_W) // 2, (nh - VID_H) // 2
+        g = g[y0:y0 + VID_H, x0:x0 + VID_W]
         blur = cv2.GaussianBlur(g, (0, 0), 1.2)
         return cv2.addWeighted(g, 1.25, blur, -0.25, 0)
 
@@ -2060,8 +2468,9 @@ def _(AI_DISCLOSURE, CLIP_FPS, CRF, FFMPEG, FONT_BOLD, FONT_SUB, FONT_TITLE, FPS
         The 4-core CPU is the bottleneck of the render; the GPU is idle by then."""
         import torch.nn.functional as F
         h, w = frames[0].shape[:2]
-        nw = int(round(w * VID_H / h))
-        x0 = max(0, (nw - VID_W) // 2)
+        sc = max(VID_H / h, VID_W / w)
+        nw, nh = max(VID_W, int(round(w * sc))), max(VID_H, int(round(h * sc)))
+        x0, y0 = (nw - VID_W) // 2, (nh - VID_H) // 2
         r = torch.arange(-4, 5, dtype=torch.float32, device="cuda")
         g1 = torch.exp(-(r ** 2) / (2 * 1.2 ** 2))
         g1 = g1 / g1.sum()
@@ -2070,10 +2479,8 @@ def _(AI_DISCLOSURE, CLIP_FPS, CRF, FFMPEG, FONT_BOLD, FONT_SUB, FONT_TITLE, FPS
         with torch.inference_mode():
             for i in range(0, len(frames), chunk):
                 x = torch.from_numpy(np.stack(frames[i:i + chunk])).to("cuda").permute(0, 3, 1, 2).float()
-                x = F.interpolate(x, size=(VID_H, nw), mode="bicubic", antialias=True, align_corners=False)
-                x = x[:, :, :, x0:x0 + VID_W]
-                if x.shape[3] < VID_W:
-                    x = F.interpolate(x, size=(VID_H, VID_W), mode="bicubic", antialias=True, align_corners=False)
+                x = F.interpolate(x, size=(nh, nw), mode="bicubic", antialias=True, align_corners=False)
+                x = x[:, :, y0:y0 + VID_H, x0:x0 + VID_W]
                 b = F.conv2d(F.pad(x, (4, 4, 0, 0), mode="reflect"), kx, groups=3)
                 b = F.conv2d(F.pad(b, (0, 0, 4, 4), mode="reflect"), ky, groups=3)
                 x = (1.25 * x - 0.25 * b).clamp_(0, 255).round_().to(torch.uint8).permute(0, 2, 3, 1).cpu().numpy()
@@ -2236,7 +2643,7 @@ def _(AI_DISCLOSURE, CLIP_FPS, CRF, FFMPEG, FONT_BOLD, FONT_SUB, FONT_TITLE, FPS
 
 
 @app.cell
-def _(FFMPEG, FPS, NONCOMMERCIAL, OUT, SPEED_MODES, error_report, json, loudness, make_thumbnail, mix_info, mo, narration,
+def _(FFMPEG, FPS, NONCOMMERCIAL, OUT, SPEED_MODES, error_report, free_gpu, json, loudness, make_thumbnail, mix_info, mo, narration,
       read_json, render, render_btn, run_ffmpeg, shot_parts_on_disk, shots, steps_pick, still_path, subprocess, time,
       build_cues, write_srt, youtube_notes):
     # ---------------------------------------------------------------- 7. final render + checks
@@ -2291,11 +2698,14 @@ def _(FFMPEG, FPS, NONCOMMERCIAL, OUT, SPEED_MODES, error_report, json, loudness
         add("Phụ đề hợp lệ (thứ tự, ≤ 84 ký tự/dòng)", ok_cues, f"{len(cues)} dòng")
         add("Có ghi chú AI trong metadata", "comment" in probe.lower(), "")
         nc = sorted(i for i, m in _used.items() if m in NONCOMMERCIAL)
-        add("Mọi model được phép dùng thương mại", not nc,
-            f"{len(nc)} cảnh làm bằng Turbo (CC BY-NC-SA): chỉ để thử nghiệm, không bật kiếm tiền" if nc else "")
+        lic = sorted({NONCOMMERCIAL[_used[i]] for i in nc})
+        add("Mọi model được phép đăng kiếm tiền toàn cầu", not nc,
+            f"{len(nc)} cảnh dùng model giấy phép hạn chế: {'; '.join(lic)}. Chỉ để thử nghiệm; xem lại giấy phép "
+            "trước khi đăng." if nc else "")
         return rows, l
 
     if render_btn.value:
+        free_gpu("h3_gen", "h3_gen_model", "video", "video_tr")      # the GPU resize needs a few GB
         try:
             _t0 = time.perf_counter()
             with mo.status.spinner(title="Đang dựng video 1080p (vài phút)..."):
