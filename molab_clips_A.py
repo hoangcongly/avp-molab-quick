@@ -2643,10 +2643,12 @@ def _(AUDIO, HF_CACHE, LINES, MODELS, free_gpu, key_of, np, read_json, run_ffmpe
         for name in list(pipe.pretrained_component_names):
             pipe.load_components(names=[name], dtype=torch.bfloat16, revision=rev, cache_dir=str(HF_CACHE))
             part = getattr(pipe, name, None)
-            if part is None:
-                raise RuntimeError(f"Music 3: không nạp được {name} (xem log ở trên ô).")
             if isinstance(part, torch.nn.Module):
                 part.to("cuda")
+        missing = [x for x in ("language_model", "rvq_depth_decoder", "condition_encoder", "transformer", "vocoder")
+                   if getattr(pipe, x, None) is None]
+        if missing:         # load_components only logs a warning when a component fails
+            raise RuntimeError(f"Music 3: không nạp được {missing} (xem log ở trên ô).")
         try:
             for sec, seconds in todo:
                 with torch.inference_mode():
