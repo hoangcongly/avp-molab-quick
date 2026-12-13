@@ -182,7 +182,12 @@ def _():
     }
     # final video
     VID_W, VID_H, FPS, CRF = 1920, 1080, 24, 17
-    XFADE_S = 0.4                           # soft dissolve on calm lines; hard cuts elsewhere
+    XFADE_S = 0.4                           # length of a dissolve
+    # The sections that open with a dissolve: only those where the time or the place changes (dike at night -> the
+    # court; the war -> the old manuscript; -> the river and its dikes; -> back to the dike). Every other change of
+    # picture is a straight cut, also into "The race" and "The war", which follow on directly. In contemporary films
+    # about 99% of transitions are cuts (Cutting et al. 2011, 160 films); here 4 of 95 are dissolves.
+    DISSOLVE = (2, 5, 6, 7)
 
     # voice
     VOICE, VOICE_LANG = "bm_george", "b"
@@ -221,7 +226,7 @@ def _():
                 "jpeg artifacts")
     return (AI_DISCLOSURE, AUDIO, CACHE, CLIPS, CLIP_FPS, CLIP_H, CLIP_MAX, CLIP_W, CRF, FPS, FRAME_BUCKETS,
             GAIN_DB, GUIDANCE, H3_MODELS, HF_CACHE, LEAD_IN_S, LEXICON, MODELS, MODEL_LABEL, MUSIC_UPLOAD, NEGATIVE, SEQ_MAX_S,
-            NONCOMMERCIAL, OUT,
+            NONCOMMERCIAL, OUT, DISSOLVE,
             PUNCH_PRE_S, SOURCES, SPEED, SPEED_MODES, STILLS, STILL_H, STILL_STEPS, STILL_W, STYLE, SUBTITLE, TAIL_S, TITLE, UPLOAD, VID_H,
             VID_W, VIDEO_STYLE, VIDEO_TITLE, VOICE, VOICE_LANG, WORK, XFADE_S, os)
 
@@ -619,6 +624,111 @@ def _():
     CHARACTERS = {"sontinh": ("Son Tinh, the mountain spirit", ST), "thuytinh": ("Thuy Tinh, the water spirit", TT),
                   "king": ("the Hung king", KING)}
     return CHARACTERS, LINES, SECTION_NAMES, TITLE_AFTER_LINE
+
+
+@app.cell
+def _(LINES):
+    # ---------------------------------------------------------------- the same lines in Vietnamese (subtitles only)
+    # One entry per narration line, in the same order. AI-written translation, not reviewed by an editor: read it
+    # once before publishing. Used for the second subtitle track (final_sontinh_v2.vi.srt), never spoken.
+    LINES_VI = [
+        "Hãy hình dung châu thổ sông Hồng vào tháng bảy âm lịch.",
+        "Mưa đã rơi suốt nhiều ngày.",
+        "Nước sông đỏ màu gỉ sắt, và vẫn đang dâng.",
+        "Trên đê, trong bóng tối, người ta đang đánh trống.",
+        "Không phải để gọi ai.",
+        "Mà để báo động.",
+        "Đứa trẻ Việt Nam nào cũng biết ai đang ngược dòng sông ấy.",
+        "Tên ông là Thủy Tinh, chúa tể của nước.",
+        "Ông không đến vì lúa, cũng không vì nhà cửa.",
+        "Ông trở lại vì người vợ đã để mất từ thời các vua Hùng.",
+        "Đây là câu chuyện ông đã mất nàng thế nào,",
+        "vì sao ông cứ trở lại,",
+        "và vì sao, năm nào cũng vậy, những người trên con đê ấy lại chọn ngọn núi.",
+        "Chuyện bắt đầu ở Phong Châu, nơi triều đình của vua Hùng thứ mười tám.",
+        "Vua có một người con gái tên là Mỵ Nương, và muốn tìm cho nàng một người chồng xứng đáng.",
+        "Rồi, trong cùng một ngày, hai người lạ bước vào điện.",
+        "Người thứ nhất đến từ núi: Sơn Tinh, thần núi Tản Viên.",
+        "Chàng giơ tay về phía đông, bãi cát nổi lên giữa sông.",
+        "Chàng giơ tay về phía tây, đồi mọc lên giữa đồng bằng.",
+        "Người thứ hai đến từ biển: Thủy Tinh.",
+        "Chàng gọi gió, gió đến.",
+        "Chàng hô mưa, trời mở ra.",
+        "Hai vị thần. Một nàng công chúa.",
+        "Và một ông vua không dám làm mất lòng ai trong hai người.",
+        "Nên vua làm điều các ông vua vẫn làm. Vua ra một thử thách.",
+        "Hãy mang đến đây, vua nói, một trăm ván cơm nếp và một trăm nệp bánh chưng,",
+        "voi chín ngà,",
+        "gà chín cựa,",
+        "và ngựa chín hồng mao.",
+        "Ai mang đến trước, lúc rạng đông, sẽ được rước con gái ta về.",
+        "Giờ hãy nhìn kỹ danh sách ấy.",
+        "Cơm nếp. Bánh chưng. Voi. Gà. Ngựa.",
+        "Mọi thứ trong đó đều đến từ đất.",
+        "Không có gì đến từ nước.",
+        "Dù vua có chủ ý hay không, cuộc đua đã ngã ngũ trước khi bắt đầu.",
+        "Sơn Tinh có mặt ở cổng trước lúc trời sáng, mang đủ mọi thứ trong danh sách,",
+        "và khi mặt trời lên, Mỵ Nương đã trên đường về Tản Viên.",
+        "Thủy Tinh đến muộn hơn trong buổi sáng ấy.",
+        "Chàng thấy đám cưới đã xong, và con đường vắng tanh.",
+        "Nếu Thủy Tinh thấy mình bị xử ép, câu chuyện cho chàng lý do để nghĩ vậy.",
+        "Và một vị thần thấy mình bị xử ép thì không gửi thư.",
+        "Chàng gọi biển.",
+        "Mưa đến trước.",
+        "Rồi gió, giật tung mái tranh khỏi nhà.",
+        "Rồi các dòng sông rời lòng sông, tràn qua đồng ruộng như một đạo quân.",
+        "Nước cuốn lúa. Rồi nhà. Rồi những ngọn đồi thấp.",
+        "Và rồi nước bắt đầu leo lên chính núi Tản Viên.",
+        "Sơn Tinh không chạy, cũng không xuống núi giao chiến.",
+        "Chàng nâng núi lên.",
+        "Nước dâng bao nhiêu, đồi núi cao bấy nhiêu.",
+        "Chàng bốc từng dãy đồi, ném chặn đường nước.",
+        "Và ở đây, một bản kể thời trung đại thêm một điều mà bản trong sách giáo khoa bỏ qua.",
+        "Người dân dưới chân núi đã không trốn.",
+        "Họ đan tre thành rào để chặn dòng nước.",
+        "Họ đánh trống, gõ chày giã gạo, làm huyên náo để chống lại nước.",
+        "Họ đã chiến đấu cho ngọn núi.",
+        "Cuộc chiến kéo dài nhiều tháng.",
+        "Cho đến khi, từ từ, nước kiệt sức và rút dần theo các thung lũng về phía biển.",
+        "Thủy Tinh rút theo.",
+        "Nhưng chàng không bỏ cuộc. Chàng chỉ rời đi.",
+        "Đây mới là điều lạ.",
+        "Con voi chín ngà ấy, con voi mà đứa trẻ Việt Nam nào cũng hình dung được,",
+        "lại không có trong Lĩnh Nam chích quái, tập truyện đã chép lại câu chuyện này ở nước Việt thời trung đại.",
+        "Trong bản ấy, vua chỉ đòi sính lễ, và hứa gả con gái cho ai mang đến trước.",
+        "Đâu đó giữa văn bản cổ ấy và bản kể ngày nay, sính lễ đã trở thành thứ không thể có.",
+        "Nhưng văn bản cổ giữ lại một chi tiết rất dễ bỏ sót.",
+        "Nó cho cuộc chiến một mùa:",
+        "tháng bảy, tháng tám âm lịch, khi mà, theo lời sách, gió và lũ vẫn còn làm hại mùa màng của dân dưới "
+        "chân núi.",
+        "Vẫn còn.",
+        "Những người viết dòng ấy không tả một quá khứ thần kỳ.",
+        "Họ tả thời tiết của chính mình.",
+        "Sông Hồng gom nước từ núi non miền nam Trung Quốc và miền bắc Việt Nam,",
+        "và cuối mùa hè, gió mùa trút tất cả xuống cùng một lúc.",
+        "Từ khi con người cày cấy ở châu thổ, họ đã sống cạnh một dòng sông có thể dâng cao hơn ruộng của mình.",
+        "Câu trả lời của họ là đất.",
+        "Sử cũ chép về một con đê lớn đắp bên kinh thành vào năm 1108.",
+        "Năm 1248, triều Trần ra lệnh đắp đê dọc sông cho tới tận biển.",
+        "Giờ hãy đọc lại truyền thuyết.",
+        "Một vị thần thắng lũ bằng cách nâng đất lên.",
+        "Người dân đan tre và đánh trống bên cạnh thần.",
+        "Đó không chỉ là thần thoại.",
+        "Đó là một con đê.",
+        "Sơn Tinh đến nay vẫn được thờ là Tản Viên Sơn Thánh, một trong Tứ Bất Tử của tín ngưỡng dân gian Việt Nam,",
+        "và đền thờ ngài vẫn còn trên sườn núi Ba Vì, phía tây Hà Nội.",
+        "Còn Thủy Tinh?",
+        "Câu chuyện không bao giờ tiêu diệt ông.",
+        "Nước không ác. Nước chỉ kiên nhẫn.",
+        "Vậy nên vào tháng bảy, khi sông Hồng ngả màu gỉ sắt,",
+        "có hai cách để giải thích điều đang ngược lên thung lũng.",
+        "Một là lượng mưa, đo bằng mi-li-mét, ở tận thượng nguồn.",
+        "Hai là một kẻ cầu hôn bị từ chối, trở lại tìm cô dâu của mình.",
+        "Và nếu bạn đứng trên đê vào một đêm như thế, chẳng khó để nghe thấy tiếng trống.",
+        "Ngọn núi đang đợi.",
+    ]
+    assert len(LINES_VI) == len(LINES), "LINES_VI must have one entry per narration line"
+    return (LINES_VI,)
 
 
 @app.cell
@@ -1216,7 +1326,7 @@ def _(LINES, WORK, build_narration, error_report, json, key_of, mo, narr_btn, na
 
 
 @app.cell
-def _(CLIP_FPS, CLIP_MAX, FPS, FRAME_BUCKETS, LINES, PUNCT, TITLE_AFTER_LINE, XFADE_S, key_of):
+def _(CLIP_FPS, CLIP_MAX, DISSOLVE, FPS, FRAME_BUCKETS, LINES, PUNCT, TITLE_AFTER_LINE, XFADE_S, key_of):
     # ---------------------------------------------------------------- shot plan functions
     import math
 
@@ -1245,11 +1355,10 @@ def _(CLIP_FPS, CLIP_MAX, FPS, FRAME_BUCKETS, LINES, PUNCT, TITLE_AFTER_LINE, XF
                 else:
                     t = _cut_time(seg, ln["text"], phrase)
                 sid = f"L{n:02d}" + ("abcdef"[k] if many else "")
-                calm = ln["int"] <= 2 and not many and ln["voice"] != "punch"
-                section_turn = n > 1 and LINES[n - 2]["sec"] != ln["sec"] and k == 0
+                section_turn = n > 1 and LINES[n - 2]["sec"] != ln["sec"] and k == 0 and ln["sec"] in DISSOLVE
                 shots.append({"id": sid, "line": n, "sec": ln["sec"], "start": t, "picture": picture,
                               "motion": motion, "int": ln["int"],
-                              "xfade_in": XFADE_S * (1.5 if section_turn else 1.0) if (calm or section_turn) else 0.0,
+                              "xfade_in": XFADE_S * (1.5 if section_turn else 1.0) if section_turn else 0.0,
                               "title": n == TITLE_AFTER_LINE})
         total = narration["total_s"]
         for a, b in zip(shots, shots[1:]):
@@ -2820,6 +2929,12 @@ def _(AUDIO, FFMPEG, LINES, MUSIC_UPLOAD, SFX, SR, ambience_bed, json, loudness,
             g[k] = cur
         g = np.interp(np.arange(n) / hop, np.arange(len(g)), g).astype(np.float32)[:, None]
         mix = v2 + (music + amb) * g + fx + h3 * np.sqrt(g)       # the scene sound dips less than the music
+        # stems, taken before the final loudness pass: for vertical cut-downs, dubbed versions and remixes
+        _st = AUDIO / "stems"
+        _st.mkdir(exist_ok=True)
+        _fxs = amb * g + fx + h3 * np.sqrt(g)
+        for _name, _x in (("voice", v2), ("music", music * g), ("effects", _fxs), ("mix_no_music", v2 + _fxs)):
+            sf.write(_st / f"{_name}.wav", np.clip(_x, -1, 1), SR, subtype="PCM_24")
         mix_path = AUDIO / "mix_float.wav"
         sf.write(mix_path, mix, SR, subtype="FLOAT")
         m = loudness(mix_path)
@@ -2920,12 +3035,43 @@ def _(AI_DISCLOSURE, CLIP_FPS, CRF, FFMPEG, FONT_BOLD, FONT_SUB, FONT_TITLE, FPS
     # ---------------------------------------------------------------- subtitles, title, thumbnail, render functions
     import re as _re
 
-    def build_cues(narration):
+    def wrap_cue(text, width=42):
+        """A subtitle as at most two lines of `width` characters, broken after punctuation or before a joining
+        word when one is near the middle (Netflix timed-text style guide: 42 characters per line, two lines)."""
+        if len(text) <= width:
+            return text
+        words, best = text.split(), None
+        joiners = ("and", "but", "or", "when", "where", "who", "that", "with", "to", "và", "nhưng", "khi", "mà", "rồi")
+        for i in range(1, len(words)):
+            a, b = " ".join(words[:i]), " ".join(words[i:])
+            over = max(0, len(a) - width) + max(0, len(b) - width)
+            good = a[-1] in ",.:;!?" or words[i].lower() in joiners
+            score = over * 100 + abs(len(a) - len(b)) - (12 if good else 0)
+            if best is None or score < best[0]:
+                best = (score, a + "\n" + b)
+        return best[1] if best else text
+
+    def _fits(text):
+        return all(len(x) <= 42 for x in wrap_cue(text.strip()).split("\n"))
+
+    def _halve(clause):
+        """A clause too long for one subtitle, cut in two near its middle (before a joining word if possible)."""
+        words = clause.split()
+        if len(words) < 4:
+            return [clause]
+        joiners = ("and", "but", "or", "when", "where", "who", "that", "with", "from", "of", "to", "và", "nhưng",
+                   "khi", "mà", "của", "từ")
+        i = min(range(2, len(words) - 1), key=lambda k: abs(len(" ".join(words[:k])) - len(" ".join(words[k:])))
+                - (10 if words[k].lower() in joiners else 0))
+        return [" ".join(words[:i]) + " ", " ".join(words[i:]) + (" " if clause.endswith(" ") else "")]
+
+    def build_cues(narration, texts=None):
+        """`texts`: the same lines in another language, timed in proportion to the length of their own clauses."""
         cues = []
-        for ln, s in zip(LINES, narration["timeline"]):
-            text = ln["text"]
+        for k, (ln, s) in enumerate(zip(LINES, narration["timeline"])):
+            text = texts[k] if texts else ln["text"]
             clauses = [c for c in _re.findall(r"[^,.:;!?]+[,.:;!?]*\s*", text) if c.strip()]
-            if len(s["marks"]) == len(clauses):
+            if not texts and len(s["marks"]) == len(clauses):
                 ends = [t for _, t in s["marks"][:-1]] + [s["end"]]
             else:
                 tot, acc, ends = sum(map(len, clauses)), 0, []
@@ -2933,11 +3079,21 @@ def _(AI_DISCLOSURE, CLIP_FPS, CRF, FFMPEG, FONT_BOLD, FONT_SUB, FONT_TITLE, FPS
                     acc += len(c)
                     ends.append(s["start"] + (s["end"] - s["start"]) * acc / tot)
             ends[-1] = s["end"]
+            # a clause longer than one line may be cut in two, timed in proportion inside the clause's own span
+            pieces, p_ends = [], []
+            for c, t0, t1 in zip(clauses, [s["start"]] + ends[:-1], ends):
+                hs = [c] if len(c.strip()) <= 42 else _halve(c)
+                acc = 0
+                for h in hs:
+                    acc += len(h)
+                    pieces.append(h)
+                    p_ends.append(t0 + (t1 - t0) * acc / sum(map(len, hs)))
+            clauses, ends = pieces, p_ends
             starts, n = [s["start"]] + ends[:-1], len(clauses)
 
             def cost(i, j, clauses=clauses, starts=starts, ends=ends, n=n):
                 t = "".join(clauses[i:j]).strip()
-                if len(t) > 84 and j - i > 1:
+                if j - i > 1 and not _fits(t):       # must fit two lines of 42 characters
                     return float("inf")
                 c = (len(t) / 60.0) ** 2 + 0.35
                 if j < n and t[-1:] not in ".!?:;":
@@ -2956,16 +3112,16 @@ def _(AI_DISCLOSURE, CLIP_FPS, CRF, FFMPEG, FONT_BOLD, FONT_SUB, FONT_TITLE, FPS
             while j > 0:
                 groups.append(("".join(clauses[back[j]:j]).strip(), starts[back[j]], ends[j - 1]))
                 j = back[j]
-            cues += [{"text": t, "start": a, "end": b + 0.25} for t, a, b in reversed(groups)]
+            cues += [{"text": t, "start": a, "end": max(b + 0.25, a + 21 / 24)} for t, a, b in reversed(groups)]
         for a, b in zip(cues, cues[1:]):
-            a["end"] = min(a["end"], b["start"] - 0.04)
+            a["end"] = min(a["end"], b["start"] - 2 / 24)          # at least two frames between subtitles
         return cues
 
     def write_srt(cues, path):
         def ts(t):
             ms = int(round(t * 1000))
             return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
-        path.write_text("\n".join(f"{i}\n{ts(c['start'])} --> {ts(c['end'])}\n{c['text']}\n"
+        path.write_text("\n".join(f"{i}\n{ts(c['start'])} --> {ts(c['end'])}\n{wrap_cue(c['text'])}\n"
                                   for i, c in enumerate(cues, 1)), encoding="utf-8")
 
     def _fit(d, path, text, size, max_w):
@@ -3002,6 +3158,10 @@ def _(AI_DISCLOSURE, CLIP_FPS, CRF, FFMPEG, FONT_BOLD, FONT_SUB, FONT_TITLE, FPS
         for x in range(1280):
             sd.line([(x, 0), (x, 720)], fill=int(max(0, 200 - x * 0.28)))
         bg = Image.composite(Image.new("RGB", (1280, 720), (8, 10, 16)), bg, shade.filter(ImageFilter.GaussianBlur(8)))
+        if not (line1 or line2):            # the text-free variant: the picture alone, no dark panel
+            ImageEnhance.Contrast(ImageEnhance.Color(Image.open(still_file).convert("RGB").resize(
+                (1280, 720), Image.LANCZOS)).enhance(1.25)).enhance(1.1).save(path, "JPEG", quality=92)
+            return
         d = ImageDraw.Draw(bg)
         f1 = _fit(d, FONT_BOLD, line1, 118, 640)
         f2 = _fit(d, FONT_BOLD, line2, 118, 640)
@@ -3162,10 +3322,23 @@ def _(AI_DISCLOSURE, CLIP_FPS, CRF, FFMPEG, FONT_BOLD, FONT_SUB, FONT_TITLE, FPS
 
     Status of the automatic checks: {"all passed" if checks_ok else "SOME FAILED - fix before uploading"}.
 
-    ## Title (pick one, under 70 characters is best)
+    ## Title
+    Studies of large samples of YouTube videos (1of10, 2025; AIR, 2026) found titles of 30-50 characters and about
+    five words doing best, question forms helping and all-capitals hurting. Candidates:
+    - The God Who Lost a Bride
+    - Why Vietnam Fights the Same Flood Every Year
+    - The Flood God Who Never Gives Up
     - {VIDEO_TITLE}
-    - The Flood God Who Lost a Bride | Vietnam's Oldest Legend
-    - Why Vietnam Beats Drums Against the Flood: Sơn Tinh vs Thủy Tinh
+
+    ## Thumbnail
+    Two files are made: thumbnail.jpg (with text) and thumbnail_no_text.jpg. In the same samples thumbnails with no
+    text, or under 10 characters, and bright pictures did better than dark ones with a lot of text; the text version
+    here has 19 letters on a night scene. Use YouTube's own "Test & compare" with three clearly different
+    title/thumbnail variants: it picks the winner by share of watch time, and takes up to two weeks.
+
+    ## Subtitles
+    Upload both tracks: final_sontinh_v2.en.srt and final_sontinh_v2.vi.srt (the Vietnamese track is an AI-written
+    translation: read it once before publishing).
 
     ## Description
     {hook}
@@ -3187,23 +3360,42 @@ def _(AI_DISCLOSURE, CLIP_FPS, CRF, FFMPEG, FONT_BOLD, FONT_SUB, FONT_TITLE, FPS
     Southeast Asian myths, flood myth, Vietnam history
 
     ## Upload settings to choose yourself
-    - Subtitles: upload `final_sontinh_v2.en.srt` as English (not auto-generated).
-    - Thumbnail: `thumbnail.jpg` (1280x720).
+    - Subtitles: upload `final_sontinh_v2.en.srt` as English and `final_sontinh_v2.vi.srt` as Vietnamese.
+    - Thumbnail: `thumbnail.jpg` or `thumbnail_no_text.jpg` (1280x720), see "Thumbnail" above.
     - Altered or synthetic content: YouTube asks for this when AI content looks realistic. This video is a clearly
       stylized painting; read YouTube's current rule and decide. Saying "yes" does not limit monetization.
     - Audience ("made for kids"): your decision; it changes comments and ads.
     - Before publishing: a person must check the facts (dates 1108 and 1248, the temple on Mount Ba Vì, what the
       old text says) and should rewrite parts of the script in their own words.
     - Model licences to read before publishing: {"; ".join(licence_notes) or "all models used allow commercial use"}.
+
+    ## What YouTube's monetization policy asks of an AI-made channel (Help pages read 13 Dec 2026)
+    Allowed: original characters and stories visualised with AI. Not monetized: slideshows, templated storylines,
+    stitched AI clips with no arc, readings of text you did not write. The judgement is made on the whole channel.
+    So for every film: a different story, an adaptation in your own words, sources and credits in the description
+    (they are above), and an upload pace one person could keep.
+
+    ## After publishing: what to read in YouTube Studio
+    - Viewers still watching at 0:30: 50% or more is the usual pass mark (a figure from an analytics vendor, not
+      from YouTube).
+    - Average percentage viewed, videos of 5-15 minutes: median 30%, top quarter 41% (AIR, 21,755 videos, 2025).
+    - When the graph dips, look for the cause 10-15 seconds before the dip.
+    - This film is under 8:00, so it cannot carry mid-roll ads.
+
+    ## Vertical cuts
+    - YouTube Shorts: up to 3:00, vertical; keep a Short with music that a third party could claim to 60 seconds
+      or less; set its "related video" to this film. Cut one complete scene of 45-60 seconds, not a trailer.
+    - The stems (voice, music, effects, mix without music) are in the clips zip, folder `stems`.
     """
         path.write_text(text.replace("\n    ", "\n"), encoding="utf-8")
 
     _ = (OUT, PUNCT, json, AI_DISCLOSURE)
-    return build_cues, make_thumbnail, render, write_srt, youtube_notes
+    return build_cues, make_thumbnail, render, wrap_cue, write_srt, youtube_notes
 
 
 @app.cell
-def _(AI_DISCLOSURE, FFMPEG, FPS, MODEL_LABEL, NONCOMMERCIAL, OUT, SPEED_MODES, build_cues, error_report, free_gpu,
+def _(AI_DISCLOSURE, FFMPEG, FPS, LINES_VI, MODEL_LABEL, NONCOMMERCIAL, OUT, SPEED_MODES, build_cues, error_report,
+      wrap_cue, free_gpu,
       json, loudness, make_thumbnail, mix_info, mo, narration, read_json, render, render_btn, run_ffmpeg,
       shot_parts_on_disk, shots, steps_pick, still_path, subprocess, time, units, write_srt, youtube_notes):
     # ---------------------------------------------------------------- 7. final render + checks
@@ -3260,9 +3452,20 @@ def _(AI_DISCLOSURE, FFMPEG, FPS, MODEL_LABEL, NONCOMMERCIAL, OUT, SPEED_MODES, 
         fr = [x for x in err.splitlines() if "freeze_start" in x]
         add("Không có hình đứng yên quá 3 giây", not fr, f"{len(fr)} đoạn" if fr else "")
         cues = build_cues(narration)
-        ok_cues = all(c["end"] > c["start"] and len(c["text"]) <= 84 for c in cues) and all(
+        ok_cues = all(c["end"] > c["start"] for c in cues) and all(
             a["end"] <= b["start"] for a, b in zip(cues, cues[1:]))
-        add("Phụ đề hợp lệ (thứ tự, ≤ 84 ký tự/dòng)", ok_cues, f"{len(cues)} dòng")
+        add("Phụ đề đúng thứ tự, không chồng nhau", ok_cues, f"{len(cues)} phụ đề")
+        # limits of the Netflix English timed-text style guide: 42 characters x 2 lines, 20 characters per second,
+        # at least 20 frames on screen
+        too_long = [c for c in cues if any(len(x) > 42 for x in wrap_cue(c["text"]).split("\n"))]
+        add("Phụ đề: tối đa 2 dòng, mỗi dòng ≤ 42 ký tự", not too_long,
+            f"{len(too_long)} phụ đề quá dài" if too_long else "")
+        too_fast = [c for c in cues if len(c["text"]) / max(0.01, c["end"] - c["start"]) > 20]
+        add("Phụ đề: đọc kịp (≤ 20 ký tự/giây; cho phép 5% số phụ đề vượt)", len(too_fast) <= 0.05 * len(cues),
+            f"{len(too_fast)}/{len(cues)} phụ đề nhanh hơn 20 ký tự/giây")
+        too_short = [c for c in cues if c["end"] - c["start"] < 20 / 24]
+        add("Phụ đề: mỗi phụ đề hiện ít nhất 20 khung", not too_short,
+            f"{len(too_short)} phụ đề quá ngắn" if too_short else "")
         add("Có ghi chú AI trong metadata", "comment" in probe.lower(), "")
         nc = sorted(i for i, m in _used.items() if m in NONCOMMERCIAL)
         lic = sorted({NONCOMMERCIAL[_used[i]] for i in nc})
@@ -3278,7 +3481,9 @@ def _(AI_DISCLOSURE, FFMPEG, FPS, MODEL_LABEL, NONCOMMERCIAL, OUT, SPEED_MODES, 
             with mo.status.spinner(title="Đang dựng video 1080p (vài phút)..."):
                 _info = render(units, narration, _parts, _still, mix_info["mix"], final, _disclosure)
                 write_srt(build_cues(narration), srt)
+                write_srt(build_cues(narration, LINES_VI), srt.with_name(srt.name.replace(".en.", ".vi.")))
                 make_thumbnail(_still(_by["L08"]), thumb_path)
+                make_thumbnail(_still(_by["L08"]), thumb_path.with_name("thumbnail_no_text.jpg"), "", "")
                 _rows, _loud = _checks(_info)
                 _all = all(ok for _, ok, _ in _rows)
                 youtube_notes(narration, notes, _all, _disclosure(),
@@ -3323,7 +3528,8 @@ def _(AUDIO, CLIPS, OUT, STILLS, WORK, final, mo, notes, srt, thumb_path):
     def _zip():
         buf = _io.BytesIO()
         with _zf.ZipFile(buf, "w", _zf.ZIP_STORED) as z:
-            for p in [srt, thumb_path, notes, OUT / "checks.json"]:
+            for p in [srt, srt.with_name(srt.name.replace(".en.", ".vi.")), thumb_path,
+                      thumb_path.with_name("thumbnail_no_text.jpg"), notes, OUT / "checks.json"]:
                 if p.exists():
                     z.write(p, p.name)
             for p in sorted(STILLS.glob("*.png")):
@@ -3342,6 +3548,8 @@ def _(AUDIO, CLIPS, OUT, STILLS, WORK, final, mo, notes, srt, thumb_path):
                     z.write(p, f"clips/{p.name}")
             for p in sorted(CLIPS.glob("*.wav")):                     # the scene sound of the H3 clips
                 z.write(p, f"clips/{p.name}")
+            for p in sorted((AUDIO / "stems").glob("*.wav")):         # voice, music, effects, mix without music
+                z.write(p, f"stems/{p.name}")
             for p in sorted((AUDIO / "score").glob("sec*.wav")):      # the composed music cues
                 if not p.name.endswith(".preview.wav"):
                     z.write(p, f"score/{p.name}")
@@ -3359,7 +3567,7 @@ def _(AUDIO, CLIPS, OUT, STILLS, WORK, final, mo, notes, srt, thumb_path):
             _items.append(mo.download(data=(WORK / _n).read_bytes(), filename=_n, mimetype="application/json",
                                       label=_n))
     _items.append(mo.download(data=_zip, filename="A001_v2_stills_logs.zip", label="Tranh + nhật ký (zip)"))
-    _items.append(mo.download(data=_zip_clips, filename="A001_v2_clips.zip", label="Tất cả clip + tiếng cảnh + nhạc (zip)"))
+    _items.append(mo.download(data=_zip_clips, filename="A001_v2_clips.zip", label="Tất cả clip + tiếng cảnh + nhạc + rãnh âm thanh riêng (zip)"))
     mo.vstack([mo.md("## 8. Tải về\n\nTải video, phụ đề, ảnh bìa và ghi chú đăng YouTube về máy **trước khi tắt "
                      "phiên** (file lớn hơn 1 GB bị xóa khi phiên kết thúc)."),
                mo.hstack(_items, wrap=True)])
