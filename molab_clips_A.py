@@ -3129,13 +3129,24 @@ def _(CACHE, CHARACTERS, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, FILM, FRONTEND_CFG, GU
 
     def _h3_load(cls, blocks, model, names, dtype):
         repo, rev = MODELS[model]
+        import io as _lio
+        import logging as _lg
+        from diffusers.utils import logging as _dlog
         p = cls(blocks=blocks, pretrained_model_name_or_path=repo, revision=rev, cache_dir=str(HF_CACHE))
-        # device_map="cuda" streams each weight file straight to the GPU (never through the 32 GB of RAM)
-        p.load_components(dtype=dtype, device_map={n: "cuda" for n in names}, revision=rev,
-                          cache_dir=str(HF_CACHE))
+        # load_components only logs a warning when a component fails: keep that warning for the error report
+        _buf = _lio.StringIO()
+        _hnd = _lg.StreamHandler(_buf)
+        _hnd.setLevel(_lg.WARNING)
+        _dlog.get_logger("diffusers").addHandler(_hnd)
+        try:
+            # device_map="cuda" streams each weight file straight to the GPU (never through the 32 GB of RAM)
+            p.load_components(dtype=dtype, device_map={n: "cuda" for n in names}, revision=rev,
+                              cache_dir=str(HF_CACHE))
+        finally:
+            _dlog.get_logger("diffusers").removeHandler(_hnd)
         missing = [n for n in names if getattr(p, n, None) is None]
-        if missing:     # load_components only logs a warning when a component fails
-            raise RuntimeError(f"H3: không nạp được {missing} (xem log ở trên ô).")
+        if missing:
+            raise RuntimeError(f"H3: không nạp được {missing}. Cảnh báo của diffusers:\n{_buf.getvalue()[-4000:]}")
         return p
 
     def _h3_emb_path(s, still_file, mode):
