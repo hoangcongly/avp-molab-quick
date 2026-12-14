@@ -1963,6 +1963,15 @@ def _(deps_missing_after, error_report, mo, torch_pair_fix):
     except Exception:
         mo.stop(True, error_report("imports"))
 
+    # transformers remembers (lru_cache) whether accelerate was installed the first time it was asked. When the
+    # packages are installed after the kernel started, it keeps saying "no", and the 62 GB H3 text encoder then
+    # fails to load after the narration and the frames are done. Stop here instead, before any GPU time is spent.
+    from transformers.utils import is_accelerate_available as _tf_accel
+    mo.stop(not _tf_accel(), mo.callout(mo.md(
+        "**Cần khởi động lại kernel một lần.** Gói *accelerate* được cài sau khi kernel đã chạy, nên thư viện "
+        "transformers vẫn tưởng là chưa có và sẽ không nạp được model video. Bấm **☰ (góc trên phải) → Restart "
+        "kernel**, rồi bấm **▷** chạy lại. Gói đã cài, tranh và giọng đọc đã làm đều được giữ."), kind="danger"))
+
     FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
     _fonts = {}
     for _mod in (font_source_serif_pro, font_source_sans_pro):
