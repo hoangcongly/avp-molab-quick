@@ -4826,7 +4826,7 @@ def _(error_report, FILM, make_final, mix_info, mo, narration, OUT, read_json, r
 
 @app.cell
 def _(AUDIO, CLIPS, FFMPEG, FILM, FRONTEND_CFG, Image, OUT, SESSION, STILLS, SYNC_TARGET, UPLOAD, WORK, gpu_line, json,
-      read_json, status_push, subprocess, sync_put):
+      mo, read_json, status_push, subprocess, sync_put):
     # ---------------------------------------------------------------- 8a. package results zip for frontend
     import io as _fe_io
     import re as _fe_re
@@ -5118,14 +5118,27 @@ def _(AUDIO, CLIPS, FFMPEG, FILM, FRONTEND_CFG, Image, OUT, SESSION, STILLS, SYN
                     "tải bằng nút bên dưới; xưởng phim trên máy tự nhận file khi nó nằm trong thư mục Downloads.")
         return path, note
 
-    return build_frontend_zip, ship_results
+    def part_downloads():
+        """One download button per part package written in this session (about 6 clips each), oldest first.
+        The whole film as one zip is built in memory when the button is pressed; on molab that took too long and the
+        download failed with error 524 shortly before the session ended. The parts are already on disk, so each
+        button only reads a file."""
+        code = FRONTEND_CFG.get("code", "A001")
+        out = []
+        for pp in sorted(PACKAGES.glob(f"{code}_ket_qua_*_p*.zip")):
+            out.append(mo.download(data=(lambda pp=pp: pp.read_bytes()), filename=pp.name, mimetype="application/zip",
+                                   label=f"Phần {pp.stem.rsplit('_p', 1)[-1]} ({pp.stat().st_size / 1e6:.0f} MB)"))
+        return out
+
+    return build_frontend_zip, part_downloads, ship_results
 
 
 @app.cell
 def _(amb_pick, AUDIO, budget_in, build_frontend_zip, build_mix, CHARACTERS, clip_audio_files, clip_in_use,
       director_cb, draw_sheets, draw_stills, encode_prompts, error_report, fe_run_btn, FILM, flush_writes, FRONTEND_CFG,
       H3_MODELS, h3_run, json, lib_clip, lib_forget_stills, log_event, make_clip_part, make_final, make_score, mo,
-      music_pick, narration, OUT, read_json, report_table, SCORE, score_files, ship_results, shot_parts_on_disk,
+      music_pick, narration, OUT, part_downloads, read_json, report_table, SCORE, score_files, ship_results,
+      shot_parts_on_disk,
       shots, SPEED_MODES, sr_cb, sr_parts, status_begin, status_end, steps_pick, still_path, thumb, time, torch,
       units, upscale_units, video_prompt, WORK):
     # ---------------------------------------------------------------- 7b. guided runner for frontend queue
@@ -5317,14 +5330,13 @@ def _(amb_pick, AUDIO, budget_in, build_frontend_zip, build_mix, CHARACTERS, cli
     _zip_name = f"{FRONTEND_CFG.get('code', 'A001')}_ket_qua_frontend.zip"
     _ship_path, _ship_note = ship_results("new")
     status_end("Đã chạy xong hàng đợi")
-    _dl = [mo.download(data=build_frontend_zip, filename=_zip_name, mimetype="application/zip",
-                       label=f"Tải gói đầy đủ ({_zip_name})")]
-    if _ship_path is not None:
-        _dl.insert(0, mo.download(data=lambda: _ship_path.read_bytes(), filename=_ship_path.name,
-                                  mimetype="application/zip",
-                                  label=f"⬇ Tải gói phần mới ({_ship_path.name}, {_ship_path.stat().st_size / 1e6:.0f} MB)"))
+    _parts = part_downloads()
+    _dl = _parts + [mo.download(data=build_frontend_zip, filename=_zip_name, mimetype="application/zip",
+                                label="Gói đầy đủ một file (chỉ cho lần thử ít cảnh)")]
     mo.vstack([
         mo.md("### Đã chạy xong hàng đợi từ Frontend\n\n" + "\n".join(_logs) + "\n\n" + _ship_note),
+        mo.md(f"**Tải về ngay, từng phần một** ({len(_parts)} phần): bấm một nút, chờ file tải xong rồi bấm nút kế. "
+              "Xưởng phim tự nhận từng phần trong thư mục Downloads. Hết phiên molab là mất các file này."),
         mo.hstack(_dl, justify="start", wrap=True),
         mo.hstack(_preview_stills, wrap=True) if _preview_stills else mo.md(""),
         mo.hstack(_preview_clips, wrap=True) if _preview_clips else mo.md(""),
@@ -5334,7 +5346,8 @@ def _(amb_pick, AUDIO, budget_in, build_frontend_zip, build_mix, CHARACTERS, cli
 
 
 @app.cell
-def _(AUDIO, build_frontend_zip, CLIPS, FILM, FRONTEND_CFG, mo, OUT, ship_btn, ship_results, STILLS, WORK):
+def _(AUDIO, build_frontend_zip, CLIPS, FILM, FRONTEND_CFG, mo, OUT, part_downloads, ship_btn, ship_results, STILLS,
+      WORK):
     # ---------------------------------------------------------------- 8. downloads
     import io as _io
     import zipfile as _zf
@@ -5377,7 +5390,7 @@ def _(AUDIO, build_frontend_zip, CLIPS, FILM, FRONTEND_CFG, mo, OUT, ship_btn, s
     _fe_zip_name = f"{FRONTEND_CFG.get('code', 'A001')}_ket_qua_frontend.zip"
     _items = [
         mo.download(data=build_frontend_zip, filename=_fe_zip_name, mimetype="application/zip",
-                    label=f"Gói kết quả cho Frontend ({_fe_zip_name})"),
+                    label=f"Gói kết quả một file ({_fe_zip_name}, chỉ cho lần thử ít cảnh)"),
     ]
     if _final.exists():
         _items.append(mo.download(data=lambda: _final.read_bytes(), filename=_final.name, mimetype="video/mp4",
@@ -5394,11 +5407,18 @@ def _(AUDIO, build_frontend_zip, CLIPS, FILM, FRONTEND_CFG, mo, OUT, ship_btn, s
     _ship_note = ""
     if ship_btn.value:
         _sp, _ship_note = ship_results("new")
+    _parts = part_downloads()
     mo.vstack([mo.md("## 8. Tải về\n\n**Gói kết quả** chứa tranh, clip, giọng đọc, nhạc, rãnh âm thanh riêng, bản trộn, "
                      "phụ đề, ảnh bìa, bảng kiểm tra và nhật ký thời gian chạy. Xưởng phim trên máy tự nhận gói này khi "
                      "nó rơi vào thư mục Downloads hoặc nơi đồng bộ, rồi xếp vào đúng thư mục của phim. Tải video gốc "
                      "và phụ đề về máy **trước khi tắt phiên**: file do notebook ghi ra bị xóa khi phiên kết thúc."),
                mo.hstack([ship_btn, mo.md(_ship_note)], justify="start"),
+               mo.md(f"**Các phần kết quả của phiên này ({len(_parts)} phần, mỗi phần khoảng 6 clip).** Bấm "
+                     "**Đóng gói phần mới và gửi về máy** trước để gom nốt phần cuối, rồi tải lần lượt từng phần: "
+                     "bấm một nút, chờ tải xong rồi bấm nút kế." if _parts else
+                     "_Chưa có phần kết quả nào. Bấm **Đóng gói phần mới và gửi về máy** để tạo._"),
+               mo.hstack(_parts, wrap=True) if _parts else mo.md(""),
+               mo.md("**File lẻ:**"),
                mo.hstack(_items, wrap=True)])
     return
 
