@@ -4690,9 +4690,55 @@ def _(budget_in, clip_in_use, mo, narration, shots, SPEED_MODES, sr_btn, sr_cb, 
 
 
 @app.cell
-def _(AI_DISCLOSURE, build_cues, clip_in_use, FFMPEG, FILM, FPS, free_gpu, json, LINES_VI, loudness, make_thumbnail,
-      MODEL_LABEL, NONCOMMERCIAL, OUT, render, run_ffmpeg, shots, SPEED_MODES, sr_parts, still_path, subprocess, time,
-      units, wrap_cue, write_srt, youtube_notes):
+def _(AI_DISCLOSURE, build_cues, clip_in_use, FFMPEG, FILM, FONT_BOLD, FONT_SUB, FPS, free_gpu, Image, ImageDraw,
+      ImageFont, json, LINES_VI, loudness, make_thumbnail, MODEL_LABEL, NONCOMMERCIAL, OUT, render, run_ffmpeg, shots,
+      SPEED_MODES, sr_parts, still_path, subprocess, time, units, VID_H, VID_W, wrap_cue, write_srt, youtube_notes):
+    def burn_subs(src, cues, dst, total_s):
+        """A copy of the master with the English subtitles drawn on the picture, for TikTok and Reels where most
+        people watch without sound. The words are the script's own (the same as the .srt), never speech recognition.
+        Pillow draws each subtitle once as a transparent band; ffmpeg lays the bands over the video in one pass."""
+        import shutil as _sh
+        w, h = VID_W, VID_H
+        band_h = round(h * 0.28)
+        size = round(h * 0.046)                      # about 50 px on 1080p
+        gap = round(size * 0.28)
+        font = ImageFont.truetype(FONT_BOLD or FONT_SUB, size)
+        stroke = max(2, round(size * 0.09))
+        tmp = OUT / "_subs_burn"
+        _sh.rmtree(tmp, ignore_errors=True)
+        tmp.mkdir(parents=True)
+        blank = tmp / "blank.png"
+        Image.new("RGBA", (w, band_h), (0, 0, 0, 0)).save(blank)
+        rows, t = [], 0.0
+        for i, c in enumerate(cues):
+            if c["start"] > t + 1e-3:
+                rows.append((blank, c["start"] - t))
+            img = Image.new("RGBA", (w, band_h), (0, 0, 0, 0))
+            d = ImageDraw.Draw(img)
+            lines = wrap_cue(c["text"].strip()).split("\n")
+            y = band_h - round(h * 0.07) - len(lines) * size - (len(lines) - 1) * gap
+            for ln in lines:
+                d.text((w // 2, y), ln, font=font, fill=(255, 255, 255, 255), anchor="ma",
+                       stroke_width=stroke, stroke_fill=(0, 0, 0, 235))
+                y += size + gap
+            pth = tmp / f"c{i:04d}.png"
+            img.save(pth)
+            rows.append((pth, max(1 / FPS, c["end"] - max(c["start"], t))))
+            t = max(t, c["end"])
+        rows.append((blank, max(0.5, total_s - t + 0.5)))
+        lst = tmp / "list.txt"
+        lst.write_text("ffconcat version 1.0\n" + "".join(f"file '{pp.name}'\nduration {d:.3f}\n" for pp, d in rows)
+                       + f"file '{rows[-1][0].name}'\n", encoding="utf-8")
+        try:
+            run_ffmpeg(["-i", src, "-f", "concat", "-safe", "0", "-i", lst, "-filter_complex",
+                        f"[1:v]fps={FPS},format=rgba[s];[0:v][s]overlay=0:{h - band_h}:eof_action=pass[v]",
+                        "-map", "[v]", "-map", "0:a", "-map_metadata", "0", "-c:v", "libx264", "-preset", "fast",
+                        "-crf", 19, "-pix_fmt", "yuv420p", "-c:a", "copy", "-shortest", "-movflags", "+faststart",
+                        dst])
+        finally:
+            _sh.rmtree(tmp, ignore_errors=True)
+        return len(cues)
+
     # ---------------------------------------------------------------- final render: one function for step 7 and the queue
     def make_final(narration, mix_info, steps, use_sr=False):
         """The 1080p master with its subtitles, thumbnails, upload notes, checks and a 540p preview.
@@ -4793,6 +4839,15 @@ def _(AI_DISCLOSURE, build_cues, clip_in_use, FFMPEG, FILM, FPS, free_gpu, json,
         make_thumbnail(_still(thumb_shot), thumb_path.with_name("thumbnail_no_text.jpg"), "", "")
         rows, loud = _checks(info)
         all_ok = all(ok for _, ok, _ in rows)
+        sub_path = OUT / f"{FILM['stem']}_sub.mp4"
+        try:
+            sub_path.unlink(missing_ok=True)
+            n_sub = burn_subs(final, build_cues(narration), sub_path, narration["total_s"])
+            rows.append(("Bản in sẵn phụ đề (cho TikTok/Reels)", sub_path.exists(),
+                         f"{sub_path.name}, {n_sub} phụ đề, {sub_path.stat().st_size / 1e6:.0f} MB"))
+        except Exception as e:
+            rows.append(("Bản in sẵn phụ đề (cho TikTok/Reels)", False,
+                         f"không làm được ({type(e).__name__}: {str(e)[-300:]}); bản sạch vẫn dùng được"))
         youtube_notes(narration, OUT / "youtube_upload.md", all_ok, _disclosure(),
                       sorted({NONCOMMERCIAL[m] for m in used.values() if m in NONCOMMERCIAL})
                       + (["Nhạc: MiniMax-Music3 Community License (được dùng thương mại có điều kiện: phải ghi tên "
@@ -5083,6 +5138,12 @@ def _(AUDIO, CLIPS, FFMPEG, FILM, FRONTEND_CFG, Image, OUT, SESSION, STILLS, SYN
                 z.write(master, f"out/{master.name}")
                 manifest["master"] = f"out/{master.name}"
                 _hold(master)
+            subbed = OUT / f"{FILM['stem']}_sub.mp4"
+            if not isinstance(target, _fe_io.BytesIO) and subbed.exists() and _fresh(subbed) \
+                    and subbed.stat().st_size < 1.5e9:
+                z.write(subbed, f"out/{subbed.name}")
+                manifest["masterSub"] = f"out/{subbed.name}"
+                _hold(subbed)
             for sp in sorted(OUT.glob("*.srt")):
                 z.write(sp, f"out/{sp.name}")
                 lang = _fe_re.search(r"\.([a-z]{2})\.srt$", sp.name)
