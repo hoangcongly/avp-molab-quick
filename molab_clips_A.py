@@ -5413,8 +5413,8 @@ def _(amb_pick, AUDIO, budget_in, build_frontend_zip, build_mix, CHARACTERS, cli
       H3_MODELS, h3_run, json, lib_clip, lib_forget_stills, log_event, make_clip_part, make_final, make_score, mo,
       music_pick, narration, OUT, part_downloads, read_json, report_table, SCORE, score_files, ship_results,
       shot_parts_on_disk,
-      shots, SPEED_MODES, sr_cb, sr_parts, status_begin, status_end, steps_pick, still_path, thumb, time, torch,
-      units, upscale_units, video_prompt, WORK):
+      shots, SPEED_MODES, sr_cb, sr_parts, status_begin, status_end, steps_pick, still_path, sync_put, SYNC_TARGET,
+      thumb, time, torch, units, upscale_units, video_prompt, WORK):
     # ---------------------------------------------------------------- 7b. guided runner for frontend queue
     mo.stop(not fe_run_btn.value, mo.md(""))
     _fp = FRONTEND_CFG["plan"]
@@ -5592,6 +5592,13 @@ def _(amb_pick, AUDIO, budget_in, build_frontend_zip, build_mix, CHARACTERS, cli
                 with mo.status.spinner(title="Đang dựng video 1080p và kiểm tra (vài phút)..."):
                     _rep = make_final(narration, _mi, _steps, use_sr=_want_sr)
                 log_event(stage="render", wall_s=_rep["wall_s"])
+                if SYNC_TARGET:     # the finished files also as plain files on Drive, ready to watch or post
+                    for _ff in ([OUT / f"{FILM['stem']}_clean.mp4", OUT / f"{FILM['stem']}_sub.mp4"]
+                                + sorted(OUT.glob("*.srt")) + sorted(OUT.glob("thumbnail*.jpg"))
+                                + [OUT / "youtube_upload.md", OUT / "checks.json"]):
+                        if _ff.exists():
+                            sync_put(f"{FILM['code']}/final/{_ff.name}", _ff, f"{_ff.name} "
+                                     f"({_ff.stat().st_size / 1e6:.0f} MB)")
                 _logs.append(f"- **Video cuối:** {_rep['size_mb']} MB, dựng trong {_rep['wall_s']} s, "
                              + ("mọi kiểm tra đều đạt." if _rep["all_ok"] else "**có mục kiểm tra chưa đạt (bảng bên dưới).**")
                              + " Mục 7 và 8 phía trên/dưới chỉ hiện kết quả mới sau khi các ô đó chạy lại; file đã có "
