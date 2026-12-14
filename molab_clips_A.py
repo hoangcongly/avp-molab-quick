@@ -1468,15 +1468,27 @@ def _(EVENT_HOOKS, FILM, WORK, drive_btn, gpu_line, json, mo, os, time):
     def _worker():
         while True:
             fn, rel, data, label = _reg["q"].get()
-            try:
-                fn(rel, data)
-                if label != "status":
-                    _note("ok", label)
-                _reg["status_fail"] = 0
-            except Exception as exc:
-                if label != "status" or _reg.get("status_fail", 0) % 15 == 0:
-                    _note("error", f"{label}: {type(exc).__name__}: {str(exc)[:200]}")
-                _reg["status_fail"] = _reg.get("status_fail", 0) + 1
+            # a result package is tried up to 6 times over about 10 minutes before it is reported as failed: a short
+            # network hiccup must not leave a hole in what reaches the sync target (status updates are not retried)
+            tries = 1 if label == "status" else 6
+            for k in range(tries):
+                try:
+                    fn(rel, data)
+                    if label != "status":
+                        _note("ok", label)
+                    _reg["status_fail"] = 0
+                    break
+                except Exception as exc:
+                    if k + 1 < tries:
+                        time.sleep(20 * (k + 1))
+                        continue
+                    if label != "status" or _reg.get("status_fail", 0) % 15 == 0:
+                        _note("error", f"{label}: {type(exc).__name__}: {str(exc)[:200]}")
+                    _reg["status_fail"] = _reg.get("status_fail", 0) + 1
+
+    def sync_pending():
+        """How many files still wait to be sent (the page warns before the session is left)."""
+        return _reg["q"].qsize()
 
     if not (_reg.get("thread") and _reg["thread"].is_alive()):
         _reg["thread"] = _threading.Thread(target=_worker, daemon=True, name="avp-sync-out")
@@ -1661,12 +1673,13 @@ def _(EVENT_HOOKS, FILM, WORK, drive_btn, gpu_line, json, mo, os, time):
     mo.vstack([mo.md("\n\n".join(_lines[:2]) + ("\n\n" + "\n".join(_lines[2:]) if len(_lines) > 2 else "")),
                drive_btn if _kind == "gdrive" and not isinstance(_reg.get("fs"), _Drive) else mo.md(""),
                mo.md(_drive_msg)])
-    return SESSION, SYNC_TARGET, status_begin, status_end, status_push, sync_get, sync_list, sync_log, sync_put
+    return (SESSION, SYNC_TARGET, status_begin, status_end, status_push, sync_get, sync_list, sync_log, sync_pending,
+            sync_put)
 
 
 @app.cell
-def _(FFMPEG, FILM, FRONTEND_CFG, SESSION, SYNC_TARGET, UPLOAD, WORK, json, mo, read_json, restore_btn, subprocess,
-      sync_get, sync_list, time):
+def _(FFMPEG, FILM, FRONTEND_CFG, SESSION, SYNC_TARGET, UPLOAD, WORK, fe_run_btn, json, mo, read_json, restore_btn,
+      subprocess, sync_get, sync_list, time):
     # ---------------------------------------------------------------- 0e. bring earlier results into this session
     # molab wipes its disk when a session ends. This step puts back what earlier sessions made (narration, start
     # frames, clips with their sound, music), so a new session makes only what is new and can still mix and render
@@ -1869,7 +1882,9 @@ def _(FFMPEG, FILM, FRONTEND_CFG, SESSION, SYNC_TARGET, UPLOAD, WORK, json, mo, 
         return st, log
 
     _log = []
-    if restore_btn.value:
+    # with a sync target set, the green queue button (step 0c) also brings back what earlier sessions sent there, so
+    # a session that molab cut off is continued instead of started again (media only; packs already taken are skipped)
+    if restore_btn.value or (fe_run_btn.value and SYNC_TARGET):
         try:
             with mo.status.spinner(title="Đang lấy lại kết quả của các phiên trước..."):
                 _st, _log = restore_library()
@@ -5426,7 +5441,7 @@ def _(amb_pick, AUDIO, budget_in, build_frontend_zip, build_mix, CHARACTERS, cli
         if _ck["n"] >= 6 or time.time() - _ck["t"] > 600:
             _ck.update(n=0, t=time.time())
             try:
-                ship_results("new")
+                ship_results("new", wait=False)    # sent by the background thread: the GPU goes straight on
             except Exception:
                 pass
 
@@ -5475,6 +5490,11 @@ def _(amb_pick, AUDIO, budget_in, build_frontend_zip, build_mix, CHARACTERS, cli
                 _sp = still_path(_by, _sid)
                 if _sp.exists():
                     _preview_stills.append(mo.vstack([mo.image(src=thumb(_sp, 260)), mo.md(f"**{_sid}**")]))
+
+        try:        # narration and frames out before the hours of clips: a session cut during them keeps those
+            ship_results("new", wait=False)
+        except Exception:
+            pass
 
         if _fp["director_ids"] and (WORK / "h3_prompts.json").exists():
             _hp = read_json(WORK / "h3_prompts.json", {})
