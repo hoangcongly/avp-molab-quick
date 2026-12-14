@@ -1797,7 +1797,9 @@ def _(FRONTEND_CFG, SPEED_MODES, mo):
     free_zimage_btn = mo.ui.run_button(label="Xóa Z-Image khỏi đĩa (33 GB) khi tranh đã ưng", kind="neutral")
     dl_btn = mo.ui.run_button(label="4. (Chỉ cho chế độ Wan cũ) Tải Wan2.2 5B (34 GB)", kind="neutral")
     steps_pick = mo.ui.dropdown(options=list(SPEED_MODES), value=_d["speed_label"], label="Tốc độ / chất lượng")
-    budget_in = mo.ui.number(start=5, stop=600, step=5, value=90, label="Chạy tối đa (phút) mỗi lần bấm")
+    # a whole-film queue needs about 3.5 h of clips: 90 minutes would stop it part way and render a film with gaps
+    budget_in = mo.ui.number(start=5, stop=600, step=5, value=360 if _p.get("want_all_clips") else 90,
+                             label="Chạy tối đa (phút) mỗi lần bấm")
     _n_fe_clips = len(dict.fromkeys(_p["clip_ids"] + _p["director_ids"]))
     fe_clip_btn = mo.ui.run_button(
         label=f"5q. Tạo đúng {_n_fe_clips} clip trong hàng đợi Frontend" if _n_fe_clips
