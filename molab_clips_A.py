@@ -1232,12 +1232,15 @@ def _(EVENT_HOOKS, FILM, WORK, drive_btn, gpu_line, json, mo, os, time):
     # reads back from that storage is MEDIA (step 0e: its own earlier packages and the studio's library pack), and
     # only when the operator presses that step's button.
     # Where to write is set once in the molab Secrets panel (.env):
-    #   AVP_SYNC=gdrive:AVP_sync          a folder in the operator's own Google Drive (sign in with the button below)
+    #   AVP_SYNC=gdrive:AVP_sync          a folder in the operator's own Google Drive. Its key goes in a second
+    #                                     secret, AVP_GDRIVE (one line made on the laptop by tools/drive_login.py:
+    #                                     the operator's own OAuth client and refresh token, scope drive.file, so the
+    #                                     notebook sees only the files it created itself)
     #   AVP_SYNC=hf:<user>/<dataset>      a private Hugging Face dataset (needs HF_TOKEN with write access)
     #   AVP_SYNC=dir:/some/path           a plain folder (used by the tests)
     # Without it nothing leaves the notebook and the package is downloaded by hand in step 8.
-    # NOT YET RUN ON MOLAB: the Google Drive sign-in is the console flow of gdrive-fsspec (marimo's own library); how
-    # its prompt shows inside a cell, and whether the sign-in survives a new session, is unverified.
+    # NOT YET RUN ON MOLAB with a real Drive: the client below was tested only against a local stand-in server.
+    # (Without AVP_GDRIVE the older sign-in button of gdrive-fsspec is still offered; that one was never run either.)
     import builtins as _bi
     import queue as _queue
     import shutil as _shutil
@@ -1260,6 +1263,163 @@ def _(EVENT_HOOKS, FILM, WORK, drive_btn, gpu_line, json, mo, os, time):
     except Exception:
         SESSION = {"id": time.strftime("%Y%m%d-%H%M") + "-" + _uuid.uuid4().hex[:4], "startedAt": time.time()}
         _sess_file.write_text(json.dumps(SESSION), encoding="utf-8")
+
+    class _Drive:
+        """Google Drive v3 over plain HTTPS with a refresh token (secret AVP_GDRIVE). Files go up in resumable
+        chunks of 32 MiB, so a 1 GB film survives a dropped connection; a file of the same name is replaced."""
+        API = "https://www.googleapis.com/drive/v3"
+        UP = "https://www.googleapis.com/upload/drive/v3"
+        TOKEN = "https://oauth2.googleapis.com/token"
+        FOLDER = "application/vnd.google-apps.folder"
+
+        def __init__(self, cred, base=None):
+            import requests as _rq
+            self.rq, self.cred, self.tok, self.exp = _rq.Session(), cred, None, 0.0
+            self.ids, self.lock = {"": "root"}, _threading.RLock()
+            if base:                                    # tests: a local stand-in for the three Google hosts
+                self.API, self.UP, self.TOKEN = base + "/drive/v3", base + "/upload/drive/v3", base + "/token"
+
+        def _h(self):
+            if not self.tok or time.time() > self.exp - 60:
+                r = self.rq.post(self.TOKEN, data={"client_id": self.cred["client_id"],
+                                                   "client_secret": self.cred["client_secret"],
+                                                   "refresh_token": self.cred["refresh_token"],
+                                                   "grant_type": "refresh_token"}, timeout=60)
+                if r.status_code != 200:
+                    raise RuntimeError(f"Google từ chối khóa AVP_GDRIVE ({r.status_code}): {r.text[:200]}. "
+                                       "Chạy lại tools/drive_login.py trên máy và dán khóa mới vào Secrets.")
+                j = r.json()
+                self.tok, self.exp = j["access_token"], time.time() + float(j.get("expires_in", 3600))
+            return {"Authorization": f"Bearer {self.tok}"}
+
+        def _call(self, method, url, **kw):
+            for k in range(6):
+                try:
+                    r = self.rq.request(method, url, headers={**self._h(), **kw.pop("headers", {})}, timeout=300,
+                                        **kw)
+                except Exception:
+                    if k == 5:
+                        raise
+                    time.sleep(2 ** k)
+                    continue
+                if r.status_code in (429, 500, 502, 503, 504) and k < 5:
+                    time.sleep(2 ** k)
+                    continue
+                if r.status_code == 401 and k < 5:
+                    self.tok = None
+                    continue
+                if r.status_code >= 400:
+                    raise RuntimeError(f"Drive {method} {r.status_code}: {r.text[:300]}")
+                return r
+
+        def _find(self, name, parent, folder=None):
+            q = [f"name = '{name}'", f"'{parent}' in parents", "trashed = false"]
+            if folder is not None:
+                q.append(f"mimeType {'=' if folder else '!='} '{self.FOLDER}'")
+            r = self._call("GET", f"{self.API}/files", params={"q": " and ".join(q), "spaces": "drive",
+                                                               "fields": "files(id,name,size)", "pageSize": 10})
+            got = r.json().get("files", [])
+            return got[0]["id"] if got else None
+
+        def folder(self, path, create=True):
+            path = path.strip("/")
+            with self.lock:
+                if path in self.ids:
+                    return self.ids[path]
+                parent_path, _, name = path.rpartition("/")
+                parent = self.folder(parent_path, create)
+                if parent is None:
+                    return None
+                fid = self._find(name, parent, folder=True)
+                if fid is None and create:
+                    fid = self._call("POST", f"{self.API}/files", params={"fields": "id"},
+                                     json={"name": name, "mimeType": self.FOLDER, "parents": [parent]}).json()["id"]
+                if fid:
+                    self.ids[path] = fid
+                return fid
+
+        def put(self, path, data):
+            parent_path, _, name = path.strip("/").rpartition("/")
+            parent = self.folder(parent_path)
+            is_bytes = isinstance(data, (bytes, bytearray))
+            total = len(data) if is_bytes else _SPath(data).stat().st_size
+            old = self._find(name, parent, folder=False)
+            if old:
+                r = self._call("PATCH", f"{self.UP}/files/{old}", params={"uploadType": "resumable"}, json={})
+            else:
+                r = self._call("POST", f"{self.UP}/files", params={"uploadType": "resumable"},
+                               json={"name": name, "parents": [parent]})
+            url, pos, step = r.headers["Location"], 0, 32 * 1024 * 1024
+            fh = None if is_bytes else open(data, "rb")
+            try:
+                while True:
+                    if fh:
+                        fh.seek(pos)
+                        chunk = fh.read(step)
+                    else:
+                        chunk = bytes(data[pos:pos + step])
+                    end = pos + len(chunk) - 1
+                    rng = f"bytes {pos}-{end}/{total}" if chunk else f"bytes */{total}"
+                    try:
+                        r = self.rq.put(url, data=chunk, headers={**self._h(), "Content-Range": rng}, timeout=600)
+                    except Exception:
+                        r = None
+                    if r is not None and r.status_code in (200, 201):
+                        return r.json().get("id")
+                    if r is not None and r.status_code == 308:
+                        have = r.headers.get("Range")
+                        pos = int(have.rsplit("-", 1)[1]) + 1 if have else 0
+                        continue
+                    if r is not None and r.status_code not in (500, 502, 503, 504):
+                        raise RuntimeError(f"Drive upload {r.status_code}: {r.text[:300]}")
+                    # ask the server how much it really has, then go on from there
+                    q = self.rq.put(url, headers={**self._h(), "Content-Range": f"bytes */{total}"}, timeout=120)
+                    if q.status_code in (200, 201):
+                        return q.json().get("id")
+                    have = q.headers.get("Range")
+                    new_pos = int(have.rsplit("-", 1)[1]) + 1 if have else 0
+                    if new_pos <= pos and r is None:
+                        time.sleep(5)
+                    pos = new_pos
+            finally:
+                if fh:
+                    fh.close()
+
+        def ls(self, path):
+            fid = self.folder(path, create=False)
+            if fid is None:
+                return []
+            out, token = [], None
+            while True:
+                params = {"q": f"'{fid}' in parents and trashed = false and mimeType != '{self.FOLDER}'",
+                          "fields": "nextPageToken,files(id,name,size)", "pageSize": 1000, "spaces": "drive"}
+                if token:
+                    params["pageToken"] = token
+                j = self._call("GET", f"{self.API}/files", params=params).json()
+                out += [(f["name"], int(f.get("size") or 0)) for f in j.get("files", [])]
+                token = j.get("nextPageToken")
+                if not token:
+                    return out
+
+        def get(self, path, dst):
+            parent_path, _, name = path.strip("/").rpartition("/")
+            parent = self.folder(parent_path, create=False)
+            fid = parent and self._find(name, parent, folder=False)
+            if not fid:
+                raise FileNotFoundError(path)
+            r = self._call("GET", f"{self.API}/files/{fid}", params={"alt": "media"}, stream=True)
+            tmp = _SPath(str(dst) + ".part")
+            with open(tmp, "wb") as f:
+                for b in r.iter_content(8 * 1024 * 1024):
+                    f.write(b)
+            os.replace(tmp, dst)
+
+    _gcred = os.environ.get("AVP_GDRIVE", "").strip()
+    if _kind == "gdrive" and _gcred and not isinstance(_reg.get("fs"), _Drive):
+        try:
+            _reg["fs"] = _Drive(json.loads(_gcred), base=os.environ.get("AVP_GDRIVE_BASE") or None)
+        except Exception as _exc:
+            _reg["drive_err"] = f"{type(_exc).__name__}: {str(_exc)[:200]}"
 
     def _put(rel, data):
         """Write one file to the sync target. data: bytes, or the path of a file on disk."""
@@ -1284,8 +1444,11 @@ def _(EVENT_HOOKS, FILM, WORK, drive_btn, gpu_line, json, mo, os, time):
         elif _kind == "gdrive":
             fs = _reg.get("fs")
             if fs is None:
-                raise RuntimeError("chưa đăng nhập Google Drive trong phiên này (nút ở ô 0d)")
+                raise RuntimeError("chưa có khóa Google Drive (secret AVP_GDRIVE) hay đăng nhập trong phiên này")
             path = f"{_where}/{rel}"
+            if isinstance(fs, _Drive):
+                fs.put(path, data)
+                return
             parent = path.rsplit("/", 1)[0]
             if parent not in _reg.setdefault("dirs", set()):
                 fs.makedirs(parent, exist_ok=True)
@@ -1355,8 +1518,10 @@ def _(EVENT_HOOKS, FILM, WORK, drive_btn, gpu_line, json, mo, os, time):
         if _kind == "gdrive":
             fs = _reg.get("fs")
             if fs is None:
-                raise RuntimeError("chưa đăng nhập Google Drive trong phiên này (nút ở ô 0d)")
+                raise RuntimeError("chưa có khóa Google Drive (secret AVP_GDRIVE) hay đăng nhập trong phiên này")
             root = f"{_where}/{prefix}"
+            if isinstance(fs, _Drive):
+                return sorted((f"{prefix}/{n}", sz) for n, sz in fs.ls(root))
             if not fs.exists(root):
                 return []
             out = []
@@ -1379,7 +1544,10 @@ def _(EVENT_HOOKS, FILM, WORK, drive_btn, gpu_line, json, mo, os, time):
         elif _kind == "gdrive":
             fs = _reg.get("fs")
             if fs is None:
-                raise RuntimeError("chưa đăng nhập Google Drive trong phiên này (nút ở ô 0d)")
+                raise RuntimeError("chưa có khóa Google Drive (secret AVP_GDRIVE) hay đăng nhập trong phiên này")
+            if isinstance(fs, _Drive):
+                fs.get(f"{_where}/{rel}", dst)
+                return
             fs.get(f"{_where}/{rel}", str(dst))
         else:
             raise RuntimeError("chưa đặt nơi đồng bộ (AVP_SYNC)")
@@ -1457,7 +1625,7 @@ def _(EVENT_HOOKS, FILM, WORK, drive_btn, gpu_line, json, mo, os, time):
         status_push(force=True)
 
     _drive_msg = ""
-    if _kind == "gdrive" and drive_btn.value:
+    if _kind == "gdrive" and drive_btn.value and not isinstance(_reg.get("fs"), _Drive):
         try:
             from gdrive_fsspec import GoogleDriveFileSystem
             _reg["fs"] = GoogleDriveFileSystem(use_listings_cache=False, skip_instance_cache=True,
@@ -1478,13 +1646,21 @@ def _(EVENT_HOOKS, FILM, WORK, drive_btn, gpu_line, json, mo, os, time):
                       "`status.json` (tiến trình, tốc độ, lỗi) và các gói `results/*.zip`. Nó không đọc lệnh từ đâu cả; "
                       "bước 0e chỉ đọc lại tranh, clip, âm thanh đã làm khi bạn bấm nút của bước đó.")
         if _kind == "gdrive":
-            _lines.append("Google Drive: " + ("**đã đăng nhập trong phiên này.**" if _reg.get("fs") is not None
-                                              else "**chưa đăng nhập:** bấm nút dưới đây và làm theo hướng dẫn hiện ra."))
+            if isinstance(_reg.get("fs"), _Drive):
+                _lines.append("Google Drive: **dùng khóa `AVP_GDRIVE`**. Các phần kết quả tự lên Drive trong lúc chạy, "
+                              f"vào thư mục `{_where}/{_code}/results`.")
+            elif _reg.get("drive_err"):
+                _lines.append(f"Google Drive: **khóa `AVP_GDRIVE` không đọc được** ({_reg['drive_err']}). Dán lại khóa.")
+            else:
+                _lines.append("Google Drive: " + ("**đã đăng nhập trong phiên này.**" if _reg.get("fs") is not None
+                                                  else "**chưa có khóa:** thêm secret `AVP_GDRIVE` (xem hướng dẫn), "
+                                                       "hoặc thử nút đăng nhập dưới đây (chưa từng chạy được)."))
         for _e in _reg["log"][-4:]:
             _lines.append(f"- {time.strftime('%H:%M:%S', time.localtime(_e['at']))} · "
                           f"{'đã ghi' if _e['state'] == 'ok' else 'LỖI'} · {_e['what']}")
     mo.vstack([mo.md("\n\n".join(_lines[:2]) + ("\n\n" + "\n".join(_lines[2:]) if len(_lines) > 2 else "")),
-               drive_btn if _kind == "gdrive" else mo.md(""), mo.md(_drive_msg)])
+               drive_btn if _kind == "gdrive" and not isinstance(_reg.get("fs"), _Drive) else mo.md(""),
+               mo.md(_drive_msg)])
     return SESSION, SYNC_TARGET, status_begin, status_end, status_push, sync_get, sync_list, sync_log, sync_put
 
 
