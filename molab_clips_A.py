@@ -19,6 +19,8 @@
 #     "font-source-serif-pro",
 #     "font-source-sans-pro",
 # ]
+# [tool.marimo.runtime]
+# dotenv = [".env"]   # where the Secrets panel saves AVP_SYNC / AVP_GDRIVE (beside the notebook, kept between sessions)
 # ///
 #
 # molab_clips_A.py - A001 "Sơn Tinh and Thủy Tinh", FULL EPISODE as moving pictures with scene sound, made on molab.
