@@ -5112,8 +5112,9 @@ def _(AI_DISCLOSURE, CLIP_FPS, CRF, cv2, FFMPEG, FILM, FONT_BOLD, FONT_SUB, FONT
     ## Upload settings to choose yourself
     - Subtitles: upload `{FILM['stem']}.en.srt` as English and `{FILM['stem']}.vi.srt` as Vietnamese.
     - Thumbnail: `thumbnail.jpg` or `thumbnail_no_text.jpg` (1280x720), see "Thumbnail" above.
-    - Altered or synthetic content: YouTube asks for this when AI content looks realistic. This video is a clearly
-      stylized painting; read YouTube's current rule and decide. Saying "yes" does not limit monetization.
+    - Altered or synthetic content: YouTube asks for this when AI content looks realistic. If people or places
+      in this film could be taken for real footage, answer yes; a clearly stylized painting or cartoon usually
+      does not need it. Read YouTube's current rule. Saying "yes" does not limit monetization.
     - Audience ("made for kids"): your decision; it changes comments and ads.
     - Before publishing: a person must check the facts ({facts}) and should rewrite parts of the script in
       their own words.
