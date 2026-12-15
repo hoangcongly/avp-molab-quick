@@ -38,6 +38,10 @@
 #     + ambience + effects + H3 scene sound, mixed under the voice to -14 LUFS
 #   7 final 1080p MP4 + English SRT + thumbnail + YouTube upload notes + automatic checks   8 downloads
 #
+# Realistic films (2026-12-15): speed mode "WAN 2.2 A14B" makes the clips with Wan2.2 I2V A14B + the lightx2v 4-step
+# LoRAs (both Apache-2.0, so the film can be monetised anywhere). It has no sound of its own: ambience ("cave",
+# "sea", "hall" ...) and effects are synthesised here. Written against diffusers 0.43 source, NEVER run on a GPU.
+#
 # STATUS 2026-12-13: the Wan path ran on molab (narration, stills, test clips). The H3 path, the director, the
 # sequence mode, the 480p draft, the reference mode, the Music 3 score and the VoxCPM2 narrator have NEVER run on
 # a GPU: they were written against the
@@ -198,6 +202,7 @@ def _(BASE_CHARACTERS, BASE_DISSOLVE, BASE_LEXICON, BASE_LINES, BASE_NEGATIVE, B
             "pikaref768": ("pika_ref", 768),
             "h3base": ("h3", 768),
             "wan5b": ("wan5b", 704),
+            "wan14": ("wan14", 720),
         }.get(video_id)
         if not _want:
             return _keys[0]
@@ -350,7 +355,7 @@ def _(BASE_CHARACTERS, BASE_DISSOLVE, BASE_LEXICON, BASE_LINES, BASE_NEGATIVE, B
                                       "words": str(_e.get("words") or "").strip()}
         except Exception as _exc:
             _fe_err = f"Không giải nén được hiệu ứng âm thanh kèm trong gói phim: `{type(_exc).__name__}: {_exc}`."
-    _amb_kinds = ("rain", "outdoor", "wind", "indoor", "none")
+    _amb_kinds = ("rain", "outdoor", "wind", "indoor", "cave", "sea", "hall", "none")
     _amb = {int(_k): str(_v) for _k, _v in (_prod.get("ambience") or {}).items()
             if str(_k).lstrip("-").isdigit() and str(_v) in _amb_kinds}
     for _sec in sorted({_ln["sec"] for _ln in LINES}):
@@ -380,6 +385,18 @@ def _(BASE_CHARACTERS, BASE_DISSOLVE, BASE_LEXICON, BASE_LINES, BASE_NEGATIVE, B
         "ambience_words": {int(_k): str(_v).strip() for _k, _v in (_prod.get("ambienceWords") or {}).items()
                            if str(_k).lstrip("-").isdigit() and str(_v).strip()},
         "sfx": _own_sfx,
+        # optional, per film: seconds of silence before the first line (None = the pipeline's own), how 16 fps
+        # clips are brought to 24 fps ("mci" = motion interpolation, "dup" = repeated frames), and the film's own
+        # sentence about how it was made ({video}, {voice}, {music} are filled in)
+        "lead_in": float(_prod["leadIn"]) if isinstance(_prod.get("leadIn"), (int, float)) else None,
+        "interp": str(_prod.get("interp") or "mci").strip(),
+        "disclosure": str(_prod.get("disclosure") or "").strip(),
+        # "motion": the clip prompt is the shot's motion text alone (an image-to-video model reads the scene from
+        # the start frame; repeating the picture's description makes it move less)
+        "clip_prompt": str(_prod.get("clipPrompt") or "").strip(),
+        # how far under the voice the background sound sits, in LU. 31 suits clips that bring their own scene
+        # sound (H3); a film whose clips are silent wants its background closer (about 24).
+        "amb_lu": float(_prod["ambienceLevel"]) if isinstance(_prod.get("ambienceLevel"), (int, float)) else 31.0,
     }
 
     FRONTEND_CFG = {
@@ -526,6 +543,11 @@ def _():
         # optional model upscaling of the finished clips to 1080p (MIT; about 17.5 GB; step 7a)
         "k6sr": ("kandinskylab/Kandinsky-6.0-VSR-2.0-distilled2steps-Diffusers",
                  "8e0e442f31ddb946d5249da15f4d4ab1eff3bbb4"),
+        # Wan2.2 I2V A14B (Apache-2.0): image-to-video with two 14B experts (high noise first, then low noise),
+        # 1280x720, 81 frames at 16 fps. 126 GB on disk (fp32 files), about 57 GB of VRAM in bf16.
+        "wan14": ("Wan-AI/Wan2.2-I2V-A14B-Diffusers", "596658fd9ca6b7b71d5057529bbf319ecbc61d74"),
+        # lightx2v 4-step distillation LoRAs for it (Apache-2.0): 2 steps per expert, no CFG
+        "wan14_lora": ("lightx2v/Wan2.2-Lightning", "18bccf8884ec0a078eed79785eb4ef13ea16ce1e"),
     }
     # models whose licence does not allow a normal monetised worldwide upload (checked again before publishing)
     NONCOMMERCIAL = {
@@ -540,7 +562,9 @@ def _():
     # 768p did not fit an 80 GB card without offloading to 94 GB of RAM (this machine has 32). 8.5 s at 768p is an
     # estimate from those figures, not a measurement: step 5a shows the real peak VRAM, raise or lower it then.
     SEQ_MAX_S = {480: 14.2, 768: 8.5}
+    WAN14_LORA_DIR = "Wan2.2-I2V-A14B-4steps-lora-rank64-Seko-V1"
     MODEL_LABEL = {"wan5b": "Wan2.2", "wan5b_turbo": "Wan2.2 Turbo", "pika_h3": "Pika H3 Flex (MiniMax-H3)",
+                   "wan14": "Wan2.2 I2V A14B with the lightx2v 4-step LoRA",
                    "pika_ref": "Pika H3 Flex with reference images (MiniMax-H3)", "h3": "MiniMax-H3"}
 
     # pictures
@@ -577,6 +601,10 @@ def _():
         "Wan cân bằng: 40 bước + cache + CFG 60% (cũ)": (40, 0.06, 0.6, "wan5b", (1280, 704)),
         "Wan nhanh: 30 bước + cache mạnh + CFG 50% (cũ)": (30, 0.10, 0.5, "wan5b", (1280, 704)),
         "Wan chất lượng gốc: 50 bước, không cache, CFG đủ (cũ, chậm nhất)": (50, 0.0, 1.0, "wan5b", (1280, 704)),
+        # Wan2.2 I2V A14B + lightx2v 4-step LoRAs: 2 steps on the high-noise expert, 2 on the low-noise one, no CFG.
+        # Both Apache-2.0. Made at 16 fps and brought to 24 fps afterwards. Speed and memory are unmeasured: 5a.
+        "WAN 2.2 A14B 4 bước, 720p: tả thực, giấy phép Apache-2.0 (đăng kiếm tiền toàn cầu được)":
+            (4, 0.0, 0.0, "wan14", (1280, 720)),
     }
     # final video
     VID_W, VID_H, FPS, CRF = 1920, 1080, 24, 17
@@ -624,7 +652,7 @@ def _():
                 "jpeg artifacts")
     return (AI_DISCLOSURE, AUDIO, CACHE, CLIPS, CLIP_FPS, CLIP_H, CLIP_MAX, CLIP_W, CRF, FPS, FRAME_BUCKETS,
             GAIN_DB, GUIDANCE, H3_MODELS, HF_CACHE, LEAD_IN_S, BASE_LEXICON, MODELS, MODEL_LABEL, MUSIC_UPLOAD, BASE_NEGATIVE, SEQ_MAX_S,
-            NONCOMMERCIAL, OUT, BASE_DISSOLVE,
+            NONCOMMERCIAL, OUT, BASE_DISSOLVE, WAN14_LORA_DIR,
             PUNCH_PRE_S, BASE_SOURCES, SPEED, SPEED_MODES, STILLS, STILL_H, STILL_STEPS, STILL_W, BASE_STYLE, BASE_SUBTITLE, TAIL_S, BASE_TITLE, UPLOAD, VID_H,
             VID_W, BASE_VIDEO_STYLE, BASE_VIDEO_TITLE, BASE_VOICE, BASE_VOICE_LANG, WORK, XFADE_S, os)
 
@@ -1705,7 +1733,7 @@ def _(FFMPEG, FILM, FRONTEND_CFG, SESSION, SYNC_TARGET, UPLOAD, WORK, fe_run_btn
         _d.mkdir(parents=True, exist_ok=True)
     _STATE = LIB / "library.json"
     _MODEL_OF = {"pika768": "pika_h3", "pika480": "pika_h3", "pikaref480": "pika_ref", "pikaref768": "pika_ref",
-                 "h3base": "h3", "wan5b": "wan5b"}
+                 "h3base": "h3", "wan5b": "wan5b", "wan14": "wan14"}
 
     def lib_state():
         st = read_json(_STATE, None)
@@ -1991,7 +2019,7 @@ def _(FRONTEND_CFG, SPEED_MODES, mo):
     dl_btn = mo.ui.run_button(label="4. (Chỉ cho chế độ Wan cũ) Tải Wan2.2 5B (34 GB)", kind="neutral")
     steps_pick = mo.ui.dropdown(options=list(SPEED_MODES), value=_d["speed_label"], label="Tốc độ / chất lượng")
     # a whole-film queue needs about 3.5 h of clips: 90 minutes would stop it part way and render a film with gaps
-    budget_in = mo.ui.number(start=5, stop=600, step=5, value=360 if _p.get("want_all_clips") else 90,
+    budget_in = mo.ui.number(start=5, stop=600, step=5, value=480 if _p.get("want_all_clips") else 90,
                              label="Chạy tối đa (phút) mỗi lần bấm")
     _n_fe_clips = len(dict.fromkeys(_p["clip_ids"] + _p["director_ids"]))
     fe_clip_btn = mo.ui.run_button(
@@ -2212,6 +2240,9 @@ def _(FFMPEG, HF_CACHE, MODELS, json, subprocess, torch):
         "music3": ["*.json", "tokenizer/*", "language_model/*", "rvq_depth_decoder/*", "condition_encoder/*",
                    "transformer/*", "scheduler/*", "vocoder/*"],
         "k6sr": ["model_index.json", "scheduler/*", "transformer/*", "vae/*", "latent_upscaler/*"],
+        "wan14": ["model_index.json", "scheduler/*", "text_encoder/*", "tokenizer/*", "vae/*", "transformer/*",
+                  "transformer_2/*"],
+        "wan14_lora": ["Wan2.2-I2V-A14B-4steps-lora-rank64-Seko-V1/*.safetensors"],
     }
 
     def snap(key):
@@ -2249,7 +2280,7 @@ def _(FFMPEG, HF_CACHE, MODELS, json, subprocess, torch):
 
 
 @app.cell
-def _(CACHE, GAIN_DB, HF_CACHE, LEAD_IN_S, LEXICON, LINES, MODELS, PUNCH_PRE_S, SPEED, STORE, TAIL_S, VOICE,
+def _(CACHE, FILM, GAIN_DB, HF_CACHE, LEAD_IN_S, LEXICON, LINES, MODELS, PUNCH_PRE_S, SPEED, STORE, TAIL_S, VOICE,
       VOICE_LANG, WORK, json, key_of, log_event, loudness, np, run_ffmpeg, sf, sys, time, torch):
     # ---------------------------------------------------------------- narration functions (Kokoro-82M)
     import importlib
@@ -2410,12 +2441,18 @@ def _(CACHE, GAIN_DB, HF_CACHE, LEAD_IN_S, LEXICON, LINES, MODELS, PUNCH_PRE_S, 
         except Exception:
             return 0
 
+    def lead_in_s():
+        """Silence before the first line: the film's own value if it gave one (a film cut for short-video feeds
+        starts speaking at once), else the pipeline's."""
+        return LEAD_IN_S if FILM.get("lead_in") is None else max(0.0, float(FILM["lead_in"]))
+
     def narration_key(engine):
         """Changes when anything that changes the spoken track changes: the lines and their direction, how names
         are respelled for the voice, the voice itself, the take."""
         return key_of([(ln["text"], tts_text(ln["text"]), ln["voice"], ln["pause"], ln["int"]) for ln in LINES],
                       engine, VOICE if engine == "kokoro" else "", VOICE_LANG if engine == "kokoro" else "",
-                      0 if engine == "kokoro" else narration_take())
+                      0 if engine == "kokoro" else narration_take(),
+                      *([round(lead_in_s(), 3)] if FILM.get("lead_in") is not None else []))
 
     def narration_files(engine):
         tag = "" if engine == "kokoro" else "_" + engine          # Kokoro keeps the file names it always had
@@ -2435,7 +2472,7 @@ def _(CACHE, GAIN_DB, HF_CACHE, LEAD_IN_S, LEXICON, LINES, MODELS, PUNCH_PRE_S, 
                 spoken.append((a, [], sr_line))
         sr = spoken[0][2]
         info_file, raw, dst = narration_files(engine)
-        parts = [np.zeros(int(LEAD_IN_S * sr), np.float32)]
+        parts = [np.zeros(int(lead_in_s() * sr), np.float32)]
         timeline = []
         pos = len(parts[0])
         for i, ln in enumerate(LINES):
@@ -2679,7 +2716,7 @@ def _(CHARACTERS, Image, ImageOps, MODELS, STILLS, STILL_H, STILL_STEPS, STILL_W
         return STILLS / f"{still_id}_{k}.png"
 
     def _zimage():
-        free_gpu("video", "video_tr", "embeds", "tts", "vox", "h3_gen", "h3_gen_model")
+        free_gpu("video", "video14", "video_tr", "embeds", "embeds14", "tts", "vox", "h3_gen", "h3_gen_model")
         if "zimage" not in STORE:
             from diffusers import ZImagePipeline
             STORE["zimage"] = ZImagePipeline.from_pretrained(snap("zimage"), torch_dtype=torch.bfloat16).to("cuda")
@@ -2869,9 +2906,9 @@ def _(dl_btn, error_report, free_gb, local_snap, mo, sh, snap, time, WORK):
 
 
 @app.cell
-def _(CACHE, CHARACTERS, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, FILM, FRONTEND_CFG, GUIDANCE, H3_MODELS, HF_CACHE, LINES,
-      MODELS, NEGATIVE, SPEED_MODES, STORE, STYLE, VIDEO_STYLE, WORK, Image, ImageOps, cv2, free_gpu, json, key_of,
-      lib_clip, local_snap, np, read_json, sf, sh, sheet_path, shots, snap, torch):
+def _(CACHE, CHARACTERS, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, FFMPEG, FILM, FRONTEND_CFG, GUIDANCE, H3_MODELS, HF_CACHE,
+      LINES, MODELS, NEGATIVE, SPEED_MODES, STORE, STYLE, VIDEO_STYLE, WAN14_LORA_DIR, WORK, Image, ImageOps, cv2,
+      free_gpu, json, key_of, lib_clip, local_snap, np, read_json, sf, sh, sheet_path, shots, snap, subprocess, torch):
     # ---------------------------------------------------------------- video functions
     import threading
     from concurrent.futures import ThreadPoolExecutor
@@ -2885,7 +2922,9 @@ def _(CACHE, CHARACTERS, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, FILM, FRONTEND_CFG, GU
 
     def video_prompt(s):
         pic = s["picture"]
-        return f"{s['motion']} {VIDEO_STYLE}" if pic.startswith("@") else f"{pic.rstrip('. ')}. {s['motion']} {VIDEO_STYLE}"
+        if pic.startswith("@") or FILM.get("clip_prompt") == "motion":
+            return f"{s['motion']} {VIDEO_STYLE}"
+        return f"{pic.rstrip('. ')}. {s['motion']} {VIDEO_STYLE}"
 
     def clip_seed(s):
         return s["seed"] + 500009 * int(read_json(WORK / "clip_redo.json", {}).get(s["id"], 0))
@@ -2908,6 +2947,9 @@ def _(CACHE, CHARACTERS, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, FILM, FRONTEND_CFG, GU
         if model in H3_MODELS:
             key = key_of(str(still_file.name), _prompt_of(s, mode), clip_seed(s), SPEED_MODES[mode][:4], parts,
                          MODELS[model][1], canvas_of(mode), "h3p2", *_ref_sig(s, mode))
+        elif model == "wan14":
+            key = key_of(str(still_file.name), video_prompt(s), clip_seed(s), SPEED_MODES[mode][:4], parts[:k + 1],
+                         MODELS[model][1], MODELS["wan14_lora"][1], canvas_of(mode), FILM["interp"], "w14a")
         else:
             key = key_of(str(still_file.name), video_prompt(s), clip_seed(s), SPEED_MODES[mode][:4], parts[:k + 1],
                          MODELS[model][1], CLIP_W, CLIP_H, "vae-bf16")
@@ -2932,7 +2974,9 @@ def _(CACHE, CHARACTERS, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, FILM, FRONTEND_CFG, GU
         LOOK_WORD = "look and rendering style" if not FILM["is_base"] else LOOK_WORD
     AMBIENCE_WORDS = {"rain": "Steady rain and moving water.", "outdoor": "Soft wind and distant birds.",
                       "wind": "Wind moving across open ground.", "indoor": "A quiet interior with faint room tone.",
-                      "none": ""}
+                      "cave": "A large stone cave: low room tone, slow dripping water, a fire crackling.",
+                      "sea": "Waves washing on a shore and a steady sea wind.",
+                      "hall": "A torch-lit hall with a crackling hearth.", "none": ""}
     SOUND_WORDS = {
         "thunder_close": "A sharp crack of thunder breaks overhead.",
         "thunder_distant": "Thunder rolls far away.",
@@ -3156,13 +3200,18 @@ def _(CACHE, CHARACTERS, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, FILM, FRONTEND_CFG, GU
         def util(self):
             return round(sum(u for u, _ in self.vals) / len(self.vals)) if self.vals else None
 
-    def encode_prompts(texts):
+    def encode_prompts(texts, model="wan5b"):
+        """Text embeddings of the prompts, made once with the model's own UMT5 encoder and kept on the CPU, so the
+        encoder never shares the GPU with the video transformer."""
         from diffusers import WanPipeline
         from transformers import AutoTokenizer, UMT5EncoderModel
-        cached = STORE.setdefault("embeds", {})
+        w14 = model == "wan14"
+        cached = STORE.setdefault("embeds14" if w14 else "embeds", {})
         todo = [t for t in list(texts) + [NEGATIVE] if t not in cached]
         if todo:
-            p = local_snap("wan5b") or snap("wan5b")
+            if w14:
+                free_gpu("zimage", "tts", "vox", "video", "video_tr", "h3_gen", "h3_gen_model")
+            p = snap("wan14") if w14 else (local_snap("wan5b") or snap("wan5b"))
             tok = AutoTokenizer.from_pretrained(p, subfolder="tokenizer")
             enc = UMT5EncoderModel.from_pretrained(p, subfolder="text_encoder", torch_dtype=torch.bfloat16,
                                                    device_map="cuda")
@@ -3179,7 +3228,7 @@ def _(CACHE, CHARACTERS, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, FILM, FRONTEND_CFG, GU
     def load_video_pipe():
         if "video" in STORE:
             return STORE["video"]
-        free_gpu("zimage", "tts", "h3_gen", "h3_gen_model")
+        free_gpu("zimage", "tts", "h3_gen", "h3_gen_model", "video14")
         from diffusers import AutoencoderKLWan, WanImageToVideoPipeline, WanTransformer3DModel
         from transformers import AutoTokenizer
         p = local_snap("wan5b")
@@ -3260,6 +3309,129 @@ def _(CACHE, CHARACTERS, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, FILM, FRONTEND_CFG, GU
         cap.release()
         return out
 
+    # ---- Wan2.2 I2V A14B with the lightx2v 4-step LoRAs (realistic films; Apache-2.0)
+    def load_wan14():
+        """Both 14B experts in bf16 on the GPU (about 57 GB) with their LoRAs, the VAE in fp32. The prompts are
+        encoded beforehand (encode_prompts), so the 11 GB text encoder is not loaded here."""
+        if "video14" in STORE:
+            return STORE["video14"]
+        free_gpu("video", "video_tr", "zimage", "tts", "vox", "h3_gen", "h3_gen_model")
+        from diffusers import (AutoencoderKLWan, FlowMatchEulerDiscreteScheduler, WanImageToVideoPipeline,
+                               WanTransformer3DModel)
+        from safetensors.torch import load_file
+        from transformers import AutoTokenizer
+        p = snap("wan14")
+        tok = AutoTokenizer.from_pretrained(p, subfolder="tokenizer")
+        vae = AutoencoderKLWan.from_pretrained(p, subfolder="vae", torch_dtype=torch.float32).to("cuda")
+        # device_map="cuda" streams each weight file straight to the GPU (never through the 32 GB of RAM)
+        tr = WanTransformer3DModel.from_pretrained(p, subfolder="transformer", torch_dtype=torch.bfloat16,
+                                                   device_map="cuda")
+        tr2 = WanTransformer3DModel.from_pretrained(p, subfolder="transformer_2", torch_dtype=torch.bfloat16,
+                                                    device_map="cuda")
+        pipe = WanImageToVideoPipeline.from_pretrained(p, tokenizer=tok, text_encoder=None, vae=vae, transformer=tr,
+                                                       transformer_2=tr2, torch_dtype=torch.bfloat16)
+        if getattr(pipe, "transformer_2", None) is None or pipe.config.boundary_ratio is None:
+            raise RuntimeError("Wan2.2 A14B: pipeline thiếu transformer_2 hoặc boundary_ratio; diffusers đã đổi cấu trúc.")
+        lora = _P2(snap("wan14_lora")) / WAN14_LORA_DIR
+        # high-noise LoRA into `transformer`, low-noise LoRA into `transformer_2`
+        pipe.load_lora_weights(load_file(str(lora / "high_noise_model.safetensors")), adapter_name="light_high")
+        pipe.load_lora_weights(load_file(str(lora / "low_noise_model.safetensors")), adapter_name="light_low",
+                               load_into_transformer_2=True)
+        for _name, _tr in (("transformer", pipe.transformer), ("transformer_2", pipe.transformer_2)):
+            if not any("lora" in _n.lower() for _n, _ in _tr.named_parameters()):
+                raise RuntimeError(f"Wan2.2 A14B: LoRA 4 bước không vào được {_name}; không chạy bản 4 bước thiếu LoRA.")
+        # The sampler of the lightx2v reference workflow: Euler, shift 5, evenly spaced sigmas before the shift. With
+        # 4 steps the timesteps are 1000, 937, 833, 625: the first two are above the pipeline's boundary (900) and
+        # run on the high-noise expert. (The scheduler's own spacing would give 1000, 910, 717, 24.)
+        sch = FlowMatchEulerDiscreteScheduler(num_train_timesteps=1000, shift=5.0)
+        _set = sch.set_timesteps
+
+        def _even(num_inference_steps=None, device=None, **kw):
+            if kw.get("sigmas") is None and kw.get("timesteps") is None:
+                kw["sigmas"] = np.linspace(1.0, 0.0, int(num_inference_steps) + 1)[:-1]
+            return _set(num_inference_steps, device=device, **kw)
+
+        sch.set_timesteps = _even
+        sch.set_timesteps(4)
+        _ts = [round(float(_x)) for _x in sch.timesteps]
+        if any(abs(_a - _b) > 2 for _a, _b in zip(_ts, (1000, 937.5, 833.3, 625))) or len(_ts) != 4:
+            raise RuntimeError(f"Wan2.2 A14B: lịch 4 bước sai ({_ts}); cần 1000, 937, 833, 625.")
+        pipe.scheduler = sch
+        pipe.set_progress_bar_config(disable=True)
+        STORE["video14"] = pipe
+        return pipe
+
+    def _wan14_frames(n24):
+        """Frames to generate at 16 fps for a part that is n24 frames at 24 fps (4k+1: 121 -> 81, 49 -> 33)."""
+        n = max(17, int(np.ceil((n24 - 1) * 16 / 24)) + 1)
+        return min(81, n + (-(n - 1)) % 4)
+
+    def write_mp4_24(frames_u8, path, n24):
+        """Write a 16 fps clip as exactly n24 frames at 24 fps. "mci": motion-compensated interpolation (ffmpeg
+        minterpolate); if that fails or the film asks for "dup": every second frame shown twice."""
+        src = path.with_suffix(".src16.mp4")
+        write_mp4(frames_u8, src, 16)
+        tmp = path.with_suffix(".part.mp4")
+        # minterpolate gives a few frames fewer than asked at the end of a clip: the last frame is held (tpad) so
+        # that the file always has n24 frames, and the count is checked before the file takes its name
+        filters = ["fps=24"] if FILM["interp"] == "dup" else [
+            "minterpolate=fps=24:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1:scd=none", "fps=24"]
+        err = ""
+        for vf in filters:
+            try:
+                r = subprocess.run([FFMPEG, "-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-i", str(src),
+                                    "-vf", vf + ",tpad=stop_mode=clone:stop_duration=1", "-frames:v", str(n24), "-an",
+                                    "-c:v", "libx264", "-crf", "14", "-preset", "medium", "-pix_fmt", "yuv420p",
+                                    str(tmp)],
+                                   capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+                got = 0
+                if r.returncode == 0 and tmp.exists():
+                    cap = cv2.VideoCapture(str(tmp))
+                    while cap.grab():
+                        got += 1
+                    cap.release()
+                if got == n24:
+                    tmp.replace(path)          # a clip file only appears when it is complete
+                    src.unlink(missing_ok=True)
+                    return
+                err = r.stderr[-800:] or f"{got} khung thay vì {n24}"
+            except Exception as e:             # timeout: fall through to the plain filter
+                err = f"{type(e).__name__}: {e}"
+        raise RuntimeError(f"không ghi được clip 24 khung/giây {path.name}: {err}")
+
+    def _wan14_part(s, k, path, start, emb, mode):
+        import time as _t
+        steps = SPEED_MODES[mode][0]
+        w_px, h_px = canvas_of(mode)
+        n24 = s["parts"][k]
+        pipe = load_wan14()
+        t0 = _t.perf_counter()
+        for attempt in (0, 1):
+            try:
+                with GpuSampler() as gs, torch.inference_mode():
+                    frames = pipe(image=start, prompt_embeds=emb[video_prompt(s)].to("cuda", torch.bfloat16),
+                                  negative_prompt_embeds=emb[NEGATIVE].to("cuda", torch.bfloat16),
+                                  height=h_px, width=w_px, num_frames=_wan14_frames(n24),
+                                  num_inference_steps=steps, guidance_scale=1.0, guidance_scale_2=1.0,
+                                  generator=torch.Generator("cuda").manual_seed(clip_seed(s) + k),
+                                  output_type="np").frames[0]
+                break
+            except torch.cuda.OutOfMemoryError:
+                if attempt:
+                    raise
+                free_gpu("none")                  # drop cached blocks and try once more
+        wall = _t.perf_counter() - t0
+        u8 = [(np.clip(f, 0, 1) * 255).round().astype("uint8") for f in frames]
+        if k + 1 < len(s["parts"]):
+            STORE.setdefault("last_frames", {})[str(path)] = u8[-1]
+        pool = _writer()
+        # interpolation runs on the CPU behind the GPU: never let more than three finished clips wait in memory
+        waiting = [f for f in STORE["pending"] if not f.done()]
+        if len(waiting) >= 3:
+            waiting[0].result()
+        STORE["pending"].append(pool.submit(write_mp4_24, u8, path, n24))
+        return path, wall, gs.util(), ""
+
     def make_clip_part(s, k, still_file, mode, emb):
         """Generate part k of shot s (part 0 from the start frame, later parts from the previous part's last
         frame). The MP4 is written on a background thread so the GPU starts the next clip at once.
@@ -3280,6 +3452,8 @@ def _(CACHE, CHARACTERS, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, FILM, FRONTEND_CFG, GU
                 flush_writes()
                 last[str(prev)] = read_frames(prev)[-1]
             start = Image.fromarray(last[str(prev)])
+        if model == "wan14":
+            return _wan14_part(s, k, path, ImageOps.fit(start, canvas_of(mode), Image.LANCZOS), emb, mode)
         start = ImageOps.fit(start, (CLIP_W, CLIP_H), Image.LANCZOS)
         pipe = load_video_pipe()
         note = set_cache(use_transformer(pipe, model), fbc)
@@ -3401,7 +3575,7 @@ def _(CACHE, CHARACTERS, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, FILM, FRONTEND_CFG, GU
         if ref and not any(sheet_path(c).exists() for c in CHARACTERS):
             STORE["h3_note"] = ("Chưa có bảng nhân vật (bước 3b): chế độ THAM CHIẾU lần này chỉ dùng tranh khởi "
                                 "đầu, nhân vật không được khóa. ")
-        free_gpu("video", "video_tr", "zimage", "tts", "vox", "embeds")
+        free_gpu("video", "video14", "video_tr", "zimage", "tts", "vox", "embeds", "embeds14")
         t0 = _clock.perf_counter()
         if status:
             status(f"Tải model {MODELS[model][0]} (lần đầu khoảng 150 GB)...")
@@ -3629,7 +3803,7 @@ def _(budget_in, CLIP_FPS, CLIPS, clips_btn, director_cb, encode_prompts, error_
                                        status=lambda t: _bar.update(increment=0, subtitle=t))
                 _msg += _note
             else:
-                _emb = encode_prompts([video_prompt(s) for s in _run])
+                _emb = encode_prompts([video_prompt(s) for s in _run], SPEED_MODES[_steps][3])
                 with mo.status.progress_bar(total=sum(len(s["parts"]) for s in _run), title="Đang tạo clip",
                                             show_eta=True, show_rate=True) as _bar:
                     for _s in _run:
@@ -3846,12 +4020,64 @@ def _(np):
         return lowpass(out) * env(n, 2.0, 2.0)[:, None]
 
     # ---- ambience and effects
+    def crackle(n, seed, per_s=9.0):
+        """A wood fire: sparse sharp ticks of different sizes over a soft low roar."""
+        r = _rng(seed)
+        x = np.zeros(n, np.float32)
+        k = max(1, int(n / SR * per_s))
+        at = r.integers(0, max(1, n - 400), k)
+        x[at] = (r.uniform(0.15, 1.0, k) ** 3 * r.choice([-1.0, 1.0], k)).astype(np.float32)
+        t = np.arange(360) / SR
+        tick = (np.exp(-t * 900.0) * np.sin(2 * np.pi * 2600.0 * t)).astype(np.float32)
+        y = np.convolve(x, tick)[:n]
+        y = y / (np.max(np.abs(y)) + 1e-9)
+        roar = noise(n, seed + 3, pink_band(90, 700)) * lfo(n, 0.7, seed + 5, 0.5)
+        return (0.8 * y + 0.35 * roar).astype(np.float32)
+
+    def drips(n, seed, every_s=2.6):
+        """Single drops of water in a large stone room, each with a short ringing tail."""
+        r = _rng(seed)
+        out = np.zeros(n, np.float32)
+        m = int(0.5 * SR)
+        t = np.arange(m) / SR
+        at = r.uniform(0.5, every_s * 1.6)
+        while at * SR < n - m:
+            f = r.uniform(900.0, 1700.0)
+            d = (np.sin(2 * np.pi * (f + 500.0 * np.exp(-t * 60.0)) * t) * np.exp(-t * 14.0)).astype(np.float32)
+            i = int(at * SR)
+            out[i:i + m] += d * r.uniform(0.3, 1.0)
+            at += r.uniform(every_s * 0.5, every_s * 1.7)
+        return out
+
+    def surf(n, seed):
+        """Waves on a shore: a slow swell of broad noise (one wave every 7 s or so) over a steady low wash."""
+        t = np.arange(n) / SR
+        ph = _rng(seed).uniform(0, 2 * np.pi)
+        swell_ = (0.5 - 0.5 * np.cos(2 * np.pi * t / 7.3 + ph)) ** 2.2
+        wash = noise(n, seed + 1, band(250, 5200, 1.0)) * (0.12 + 0.88 * swell_)
+        low = noise(n, seed + 2, pink_band(40, 420)) * lfo(n, 0.15, seed + 4, 0.5)
+        return (0.75 * wash + 0.55 * low).astype(np.float32)
+
     def ambience_bed(seconds, kind, seed):
         """Background sound of a section. kind: "rain" (river, wind and rain), "outdoor" (river and wind),
-        "wind", "indoor" (a faint low room tone) or "none" (silence)."""
+        "wind", "indoor" (a faint low room tone), "cave" (room tone, dripping water, a fire), "sea" (waves and
+        wind), "hall" (room tone and a hearth) or "none" (silence)."""
         n = int(seconds * SR)
         if kind == "none":
             return np.zeros((n, 2), np.float32)
+        if kind in ("cave", "sea", "hall"):
+            out = []
+            for ch in (0, 1):
+                tone = 0.25 * noise(n, seed + 60 + ch, pink_band(35, 320)) * lfo(n, 0.05, seed + 70 + ch, 0.2)
+                if kind == "cave":
+                    x = tone + 0.22 * drips(n, seed + 100 + ch) + 0.16 * crackle(n, seed + 110 + ch, 6.0)
+                elif kind == "hall":
+                    x = 0.8 * tone + 0.3 * crackle(n, seed + 120 + ch, 10.0)
+                else:
+                    wind_ = noise(n, seed + 20 + ch, band(350, 2600, 1.0)) * lfo(n, 0.12, seed + 30 + ch, 0.8) ** 2
+                    x = 0.9 * surf(n, seed + 130 + ch) + 0.25 * wind_
+                out.append(x)
+            return stereo(out[0], out[1]) * env(n, 1.5, 1.5)[:, None]
         out = []
         for ch in (0, 1):
             river = noise(n, seed + ch, pink_band(60, 900)) * lfo(n, 0.25, seed + 10 + ch, 0.35)
@@ -3935,6 +4161,47 @@ def _(np):
         y = x * np.sin(np.pi * np.clip(t / seconds, 0, 1) ** 0.8) ** 2
         return stereo(y, np.roll(y, 300))
 
+    def impact(seconds=1.6, seed=81, low=52.0, grit=0.5):
+        """A heavy blow: a low thump that drops in pitch, with a short burst of debris."""
+        n = int(seconds * SR)
+        t = np.arange(n) / SR
+        out = []
+        for ch in (0, 1):
+            thump = np.sin(2 * np.pi * (low + 40.0 * np.exp(-t * 18.0)) * t + ch) * np.exp(-t * 5.5)
+            deb = noise(n, seed + ch, band(180, 3800, 1.0)) * np.exp(-t * 11.0) * grit
+            out.append((thump + deb) * env(n, 0.002, min(0.6, seconds / 2)))
+        return stereo(out[0], out[1])
+
+    def stone_grind(seconds=3.6, seed=83):
+        """A great slab of rock dragged over rock: a low rumble with a slow gritty scrape."""
+        n = int(seconds * SR)
+        out = []
+        for ch in (0, 1):
+            rum = noise(n, seed + ch, pink_band(28, 240))
+            scrape = noise(n, seed + 5 + ch, band(250, 1700, 1.0)) * lfo(n, 11.0, seed + 9 + ch, 0.85)
+            out.append((rum + 0.45 * scrape) * env(n, 0.5, 0.9))
+        return stereo(out[0], out[1])
+
+    def hiss(seconds=2.4, seed=85):
+        """Something hot plunged into water: a bright hiss that dies away."""
+        n = int(seconds * SR)
+        t = np.arange(n) / SR
+        out = [noise(n, seed + ch, band(2600, 11000, 1.0)) * np.exp(-t * 1.9) * env(n, 0.01, 0.6) for ch in (0, 1)]
+        return stereo(out[0], out[1])
+
+    def fire(seconds=4.5, seed=87):
+        n = int(seconds * SR)
+        return stereo(crackle(n, seed, 14.0), crackle(n, seed + 1, 14.0)) * env(n, 0.4, 1.2)[:, None]
+
+    def low_pulse(seconds=2.6, seed=89):
+        """Two slow, very low hits, like a heartbeat in a large room: tension without music."""
+        n = int(seconds * SR)
+        out = np.zeros((n, 2), np.float32)
+        one = impact(1.3, seed, low=38.0, grit=0.05)
+        place(out, one, 0.0, 1.0)
+        place(out, one, 0.42, 0.7)
+        return out
+
     def mixdown(*parts):
         n = max(int(at * SR) + len(x) for x, at, g in parts)
         out = np.zeros((n, 2), np.float32)
@@ -3961,6 +4228,19 @@ def _(np):
         "swell_title": (lambda: _peak(swell(3.4, 146.83, 61)), -6.0, 0.0),
         "swell_short": (lambda: _peak(swell(1.9, 146.83, 63)), -8.0, 0.0),
         "swell_low": (lambda: _peak(swell(2.2, 110.0, 65)), -8.0, -0.4),
+        # effects for stories set in caves, on ships and at sea
+        "fire_crackle": (lambda: _peak(fire(4.5, 87)), -9.0, 0.0),
+        "stone_grind": (lambda: _peak(stone_grind(3.6, 83)), -2.0, 0.0),
+        "heavy_thud": (lambda: _peak(impact(1.6, 81)), -1.0, 0.05),
+        "wood_crash": (lambda: _peak(mixdown((impact(1.2, 91, low=70.0, grit=0.9), 0.0, 1.0),
+                                             (impact(0.9, 93, low=95.0, grit=1.0), 0.22, 0.7),
+                                             (impact(0.8, 95, low=120.0, grit=1.0), 0.41, 0.5))), -2.0, 0.0),
+        "steam_hiss": (lambda: _peak(hiss(2.4, 85)), -4.0, 0.0),
+        "wave_crash": (lambda: _peak(mixdown((impact(1.8, 97, low=44.0, grit=0.2), 0.0, 0.8),
+                                             (water(4.2, 99), 0.05, 1.0))), -2.0, 0.0),
+        "sea_wash": (lambda: _peak(water(4.5, 101, receding=True)), -6.0, 0.0),
+        "wind_gust": (lambda: _peak(wind(4.0, 33)), -5.0, 0.0),
+        "low_pulse": (lambda: _peak(low_pulse(2.6, 89)), -3.0, 0.0),
     }
     return SFX, SR, ambience_bed, music_bed, stereo
 
@@ -4037,7 +4317,7 @@ def _(AUDIO, FILM, free_gpu, HF_CACHE, key_of, lib_score, LINES, MODELS, np, rea
                 and (only is not None or lib_score(sec) is None)]
         if not todo:
             return 0
-        free_gpu("video", "video_tr", "zimage", "tts", "vox", "embeds", "h3_gen", "h3_gen_model")
+        free_gpu("video", "video14", "video_tr", "zimage", "tts", "vox", "embeds", "embeds14", "h3_gen", "h3_gen_model")
         from diffusers import ModularPipeline
         repo, rev = MODELS["music3"]
         snap("music3")
@@ -4221,7 +4501,7 @@ def _(AUDIO, FFMPEG, FILM, LINES, MUSIC_UPLOAD, SFX, SR, ambience_bed, json, lou
         # levels relative to the voice (EBU R128): music 20 LU under, ambience 31 LU under, effects 9 LU under
         lv = _lufs(v2, "voice")
         music = _set_level(music, "music", lv - 20.0)
-        amb = _set_level(amb, "amb", lv - 31.0)
+        amb = _set_level(amb, "amb", lv - min(40.0, max(12.0, FILM["amb_lu"])))
         fx = _set_level(fx, "fx", lv - 9.0)
         # H3's own synchronized soundtrack (rain on the roofs in the shot, the drums being struck, the flood...):
         # 17 LU under the voice and ducked with the music; in "h3" mode it replaces the synthetic ambience and
@@ -4363,25 +4643,36 @@ def _(AI_DISCLOSURE, CLIP_FPS, CRF, cv2, FFMPEG, FILM, FONT_BOLD, FONT_SUB, FONT
     def wrap_cue(text, width=42):
         """A subtitle as at most two lines of `width` characters, broken after punctuation or before a joining
         word when one is near the middle (Netflix timed-text style guide: 42 characters per line, two lines)."""
+        # A no-break space (U+00A0) inside the text joins words that must stay on one line (a Vietnamese compound
+        # such as "đứa trẻ", a name): the text is only ever broken at ordinary spaces.
         if len(text) <= width:
-            return text
-        words, best = text.split(), None
+            return text.replace("\u00a0", " ")
+        words, best = [w for w in text.split(" ") if w], None
         joiners = ("and", "but", "or", "when", "where", "who", "that", "with", "to", "và", "nhưng", "khi", "mà", "rồi")
+        # words that belong to what follows them: a line never ends on one of these
+        clingy = ("a", "an", "the", "of", "in", "on", "at", "to", "for", "with", "from", "by", "into", "his", "her",
+                  "its", "their", "my", "your", "our", "and", "or", "but", "is", "was", "are", "were", "it", "he",
+                  "she", "they", "we", "i", "not", "no", "every", "that", "this", "as", "if", "would", "could",
+                  "một", "các", "những", "của", "ở", "và", "là", "thì", "cho", "với", "từ", "trong", "trên", "dưới",
+                  "không", "đã", "sẽ", "đang", "rất", "cái", "con", "người", "vào", "ra", "như", "mỗi", "ông", "gã")
         for i in range(1, len(words)):
             a, b = " ".join(words[:i]), " ".join(words[i:])
             over = max(0, len(a) - width) + max(0, len(b) - width)
             good = a[-1] in ",.:;!?" or words[i].lower() in joiners
-            score = over * 100 + abs(len(a) - len(b)) - (12 if good else 0)
+            bad = a[-1] not in ",.:;!?" and words[i - 1].lower().strip("\"'“”‘’(") in clingy
+            # a little longer on the second line reads better than the other way round
+            score = (over * 100 + abs(len(a) - len(b)) + (1 if len(a) > len(b) else 0) - (12 if good else 0)
+                     + (14 if bad else 0))
             if best is None or score < best[0]:
                 best = (score, a + "\n" + b)
-        return best[1] if best else text
+        return (best[1] if best else text).replace("\u00a0", " ")
 
     def _fits(text):
         return all(len(x) <= 42 for x in wrap_cue(text.strip()).split("\n"))
 
     def _halve(clause):
         """A clause too long for one subtitle, cut in two near its middle (before a joining word if possible)."""
-        words = clause.split()
+        words = [w for w in clause.split(" ") if w]
         if len(words) < 4:
             return [clause]
         joiners = ("and", "but", "or", "when", "where", "who", "that", "with", "from", "of", "to", "và", "nhưng",
@@ -4761,7 +5052,7 @@ def _(CLIP_FPS, MODELS, STORE, VID_H, VID_W, WORK, free_gpu, key_of, log_event, 
 
     def _sr_pipe():
         if "sr" not in STORE:
-            free_gpu("video", "video_tr", "zimage", "tts", "vox", "embeds", "h3_gen", "h3_gen_model")
+            free_gpu("video", "video14", "video_tr", "zimage", "tts", "vox", "embeds", "embeds14", "h3_gen", "h3_gen_model")
             import torch._inductor.config as _ic
             from diffusers import Kandinsky6SRPipeline
             _ic.max_autotune = True                 # model card: required for the flex-attention kernels
@@ -4968,7 +5259,7 @@ def _(AI_DISCLOSURE, build_cues, clip_in_use, FFMPEG, FILM, FONT_BOLD, FONT_SUB,
             voice = "VoxCPM2" if narration.get("engine") == "voxcpm" else "Kokoro"
             music = ("Music was generated with an AI model (MiniMax-Music3)." if "Music 3" in mix_info.get("music", "")
                      else "Music was synthesised in code or supplied by the channel.")
-            return AI_DISCLOSURE.format(video=video, voice=voice, music=music)
+            return (FILM["disclosure"] or AI_DISCLOSURE).format(video=video, voice=voice, music=music)
 
         def _checks(info):
             rows = []
@@ -5519,7 +5810,7 @@ def _(amb_pick, AUDIO, budget_in, build_frontend_zip, build_mix, CHARACTERS, cli
                                          status=lambda t: _bar.update(increment=0, subtitle=t))
                 _logs.append(f"- **Clip H3:** đã tạo {_nc}/{len(_run_units)} clip mới. {_cnote}")
             else:
-                _emb = encode_prompts([video_prompt(s) for s in _run_units])
+                _emb = encode_prompts([video_prompt(s) for s in _run_units], SPEED_MODES[_steps][3])
                 _nc = 0
                 with mo.status.progress_bar(total=sum(len(s["parts"]) for s in _run_units),
                                             title="Đang tạo clip theo hàng đợi Frontend") as _bar:
