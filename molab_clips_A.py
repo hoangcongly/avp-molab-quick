@@ -397,6 +397,13 @@ def _(BASE_CHARACTERS, BASE_DISSOLVE, BASE_LEXICON, BASE_LINES, BASE_NEGATIVE, B
         # how far under the voice the background sound sits, in LU. 31 suits clips that bring their own scene
         # sound (H3); a film whose clips are silent wants its background closer (about 24).
         "amb_lu": float(_prod["ambienceLevel"]) if isinstance(_prod.get("ambienceLevel"), (int, float)) else 31.0,
+        # optional, per film: "soft" = the gentler Kokoro reading (near the voice's natural pace, a real pause
+        # between the sentences of a line, eased line edges); and words whose phonemes the film spells out itself
+        # (names the voice's dictionary gets wrong), as [word, phonemes] in the voice's own phoneme letters
+        "delivery": "soft" if str(_prod.get("delivery") or "").strip() == "soft" else "",
+        "phonemes": [(str(_e[0]), str(_e[1])) for _e in (_prod.get("phonemes") if isinstance(_prod.get("phonemes"), list)
+                                                         else [])
+                     if isinstance(_e, (list, tuple)) and len(_e) == 2 and str(_e[0]).strip() and str(_e[1]).strip()],
     }
 
     FRONTEND_CFG = {
@@ -407,6 +414,7 @@ def _(BASE_CHARACTERS, BASE_DISSOLVE, BASE_LEXICON, BASE_LINES, BASE_NEGATIVE, B
         "settings": _st,
         "defaults": {
             "voice_label": _voice_labels.get(_st.get("voice"), _voice_labels["kokoro"]),
+            "read": FILM["delivery"] or "classic",
             "speed_label": _pick_speed_mode(_st.get("video")),
             "scene_label": _scene_labels.get(_st.get("staging"), _scene_labels["shot"]),
             "director": _st.get("director", "on") != "off",
@@ -2001,6 +2009,9 @@ def _(FRONTEND_CFG, SPEED_MODES, mo):
                  "VoxCPM2: giọng kể thiết kế riêng, diễn cảm theo từng câu (thử nghiệm, phải cài thêm)": "voxcpm"},
         value=_d["voice_label"], label="Giọng kể")
     vox_install_btn = mo.ui.run_button(label="(Tùy chọn) Cài VoxCPM2", kind="neutral")
+    _reads = {"Mềm: nhịp tự nhiên, nghỉ rõ giữa các câu": "soft", "Như phim 1: chậm đều": "classic"}
+    read_pick = mo.ui.dropdown(options=_reads, label="Cách đọc (Kokoro)",
+                               value=next(_k for _k, _v in _reads.items() if _v == (_d.get("read") or "classic")))
     scene_pick = mo.ui.dropdown(
         options={"Từng cảnh một clip: mỗi cảnh bắt đầu từ tranh đã duyệt": "shot",
                  "Phân đoạn liền mạch: gộp 2-5 cảnh thành một clip (tới 14 giây ở 480p, 8,5 giây ở 768p), H3 tự "
@@ -2050,7 +2061,7 @@ def _(FRONTEND_CFG, SPEED_MODES, mo):
                            "thử nghiệm, tải thêm 17 GB, chậm (ước 1-3 phút mỗi clip, chưa đo trên máy này)")
     sr_btn = mo.ui.run_button(label="7a. Tăng nét các clip đang dùng", kind="neutral")
     return (amb_pick, budget_in, clips_btn, director_cb, dl_btn, fe_clip_btn, fe_still_btn, free_zimage_btn,
-            install_btn, music_pick, narr_btn, redo_btn, redo_in, redraw_btn, redraw_in, render_btn, scene_pick,
+            install_btn, music_pick, narr_btn, read_pick, redo_btn, redo_in, redraw_btn, redraw_in, render_btn, scene_pick,
             score_btn, score_redo_in, sheet_btn, sound_btn, sr_btn, sr_cb, steps_pick, still_btn, test_btn, voice_pick,
             vox_install_btn)
 
@@ -2288,6 +2299,105 @@ def _(CACHE, FILM, GAIN_DB, HF_CACHE, LEAD_IN_S, LEXICON, LINES, MODELS, PUNCH_P
     import types
 
     PUNCT = ",.:;!?"
+    # The "soft" reading. Slowing Kokoro stretches every sound alike, which is what makes a slow line drag; so the
+    # soft reading stays near the voice's natural pace and takes its time in the pauses instead: the voice already
+    # rests about 0.3 s at a comma but barely longer at a full stop inside a line, so the sentences of a line run
+    # together. BREATH is the pause wanted after each of those marks (seconds), BREATH_BY scales it per direction.
+    SPEED_SOFT = {"low": 0.93, "even": 0.98, "lift": 1.03, "punch": 0.95, "staccato": 0.94}
+    BREATH = {".": 0.62, "!": 0.62, "?": 0.66, ":": 0.60, ";": 0.50}
+    BREATH_BY = {"low": 1.2, "even": 1.0, "lift": 0.75, "punch": 1.1, "staccato": 1.15}
+
+    def word_fixes(text):
+        """The film's own phoneme spellings that apply to this text: [(word, phonemes)]."""
+        return [(w, p) for w, p in FILM.get("phonemes") or []
+                if re.search(rf"(?<!\w){re.escape(w)}(?!\w|['’]\w)", text)]
+
+    def _g2p_text(g2p, text):
+        return g2p(types.SimpleNamespace(text=text))[0].replace("ɹɹ", "ɹ")
+
+    def phonemes_of(g2p, text, fixes=(), vocab=None):
+        """Phonemes of a line. A word the film spells out is spoken exactly as given; the text around it goes
+        through the dictionary as usual, and every punctuation mark stays where it was (the timings rely on it).
+        A spelling with a letter the voice does not know is ignored."""
+        table = {w: p for w, p in fixes if vocab is None or all(c in vocab for c in p)}
+        if not table:
+            return _g2p_text(g2p, text)
+        pat = re.compile("|".join(rf"(?<!\w){re.escape(w)}(?!\w|['’]\w)" for w in sorted(table, key=len, reverse=True)))
+        edge = " " + PUNCT + "\"'“”‘’"
+        out, pos = [], 0
+        for m in [*pat.finditer(text), None]:
+            seg = text[pos:m.start()] if m else text[pos:]
+            core = seg.strip(edge)
+            if core:
+                a = seg.index(core)
+                out += [seg[:a], _g2p_text(g2p, core), seg[a + len(core):]]
+            else:
+                out.append(seg)
+            if m:
+                out.append(table[m.group(0)])
+                pos = m.end()
+        return re.sub(r" +", " ", "".join(out)).strip()
+
+    def breathe(audio, marks, voice, sr=24000):
+        """Lengthens the pause the voice already makes at a sentence end inside a line, up to BREATH. The silence
+        goes into the middle of the voice's own quiet stretch, so no word is cut; a mark the voice ran through
+        without a pause is left alone. -> (audio, marks with their new times)."""
+        x = np.asarray(audio, np.float32)
+        marks = [(str(c), float(t)) for c, t in marks]
+        hop = sr // 200
+        n = len(x) // hop
+        if n < 40 or not marks:
+            return x, marks
+        env = np.sqrt(np.mean(x[:n * hop].reshape(n, hop) ** 2, axis=1))
+        quiet = env < float(np.percentile(env, 90)) * 0.03
+        total = len(x) / sr
+        cuts, ends = [], []
+        for c, t in marks:
+            t_end = t
+            if c in BREATH and t < total - 0.15:
+                lo, hi = max(0, int((t - 0.20) * sr / hop)), min(n, int((t + 0.10) * sr / hop) + 1)
+                idx = np.flatnonzero(quiet[lo:hi]) + lo
+                if len(idx):
+                    a = b = int(idx[np.argmin(np.abs(idx - t * sr / hop))])
+                    while a > 0 and quiet[a - 1]:
+                        a -= 1
+                    while b < n - 1 and quiet[b + 1]:
+                        b += 1
+                    extra = min(0.5, BREATH[c] * BREATH_BY.get(voice, 1.0) - (b + 1 - a) * hop / sr)
+                    at = (a + b + 1) // 2 * hop
+                    if extra >= 0.03 and (not cuts or at > cuts[-1][0]):
+                        cuts.append((at, int(extra * sr)))
+                        t_end = max(t, (b + 1) * hop / sr)
+            ends.append((c, t_end))
+        if not cuts:
+            return x, marks
+        f = min(72, hop)
+        up = np.linspace(0.0, 1.0, f, dtype=np.float32)
+        parts, last = [], 0
+        for at, n_add in cuts:
+            seg = x[last:at].copy()
+            if len(seg) >= f:
+                seg[-f:] *= up[::-1]
+            parts += [seg, np.zeros(n_add, np.float32)]
+            last = at
+        y = np.concatenate(parts + [x[last:]])
+        pos = 0
+        for at, n_add in cuts:                       # and back in after each added silence
+            st = at + pos + n_add
+            k = max(0, min(f, len(y) - st))
+            y[st:st + k] *= up[:k]
+            pos += n_add
+        return y, [(c, round(t + sum(k for at, k in cuts if at / sr <= t + 1e-6) / sr, 4)) for c, t in ends]
+
+    def ease(audio, sr=24000, t_in=0.006, t_out=0.03):
+        """A line fades in over a few milliseconds and out over a few more, instead of starting and stopping dead."""
+        x = np.array(audio, np.float32)
+        a, b = min(len(x) // 2, int(t_in * sr)), min(len(x) // 2, int(t_out * sr))
+        if a:
+            x[:a] *= np.linspace(0.0, 1.0, a, dtype=np.float32)
+        if b:
+            x[-b:] *= np.linspace(1.0, 0.0, b, dtype=np.float32)
+        return x
 
     def tts_text(display):
         out = display
@@ -2327,13 +2437,13 @@ def _(CACHE, FILM, GAIN_DB, HF_CACHE, LEAD_IN_S, LEXICON, LINES, MODELS, PUNCH_P
 
     def synth_line(text, speed):
         """-> (audio float32 at 24 kHz, [(punctuation, end time s)]); cached on disk."""
-        d = CACHE / "tts" / key_of(text, VOICE, VOICE_LANG, speed, MODELS["kokoro"][1])
+        fixes = word_fixes(text)
+        d = CACHE / "tts" / key_of(text, VOICE, VOICE_LANG, speed, MODELS["kokoro"][1], *([fixes] if fixes else []))
         if (d / "meta.json").exists():
             m = json.loads((d / "meta.json").read_text(encoding="utf-8"))
             return sf.read(d / "audio.wav", dtype="float32")[0], m["marks"]
         model, g2p, pack = _tts_load()
-        ps, _ = g2p(types.SimpleNamespace(text=text))
-        ps = ps.replace("ɹɹ", "ɹ")
+        ps = phonemes_of(g2p, text, fixes, model.vocab)
         if len(ps) > 510:
             raise ValueError(f"line too long for Kokoro ({len(ps)} phonemes): {text!r}")
         with torch.inference_mode():
@@ -2446,26 +2556,32 @@ def _(CACHE, FILM, GAIN_DB, HF_CACHE, LEAD_IN_S, LEXICON, LINES, MODELS, PUNCH_P
         starts speaking at once), else the pipeline's."""
         return LEAD_IN_S if FILM.get("lead_in") is None else max(0.0, float(FILM["lead_in"]))
 
-    def narration_key(engine):
+    def narration_key(engine, read="classic"):
         """Changes when anything that changes the spoken track changes: the lines and their direction, how names
-        are respelled for the voice, the voice itself, the take."""
+        are respelled for the voice, the voice itself, the take, the way of reading."""
         return key_of([(ln["text"], tts_text(ln["text"]), ln["voice"], ln["pause"], ln["int"]) for ln in LINES],
                       engine, VOICE if engine == "kokoro" else "", VOICE_LANG if engine == "kokoro" else "",
                       0 if engine == "kokoro" else narration_take(),
-                      *([round(lead_in_s(), 3)] if FILM.get("lead_in") is not None else []))
+                      *([round(lead_in_s(), 3)] if FILM.get("lead_in") is not None else []),
+                      *([FILM["phonemes"]] if engine == "kokoro" and FILM.get("phonemes") else []),
+                      *(["soft", SPEED_SOFT, BREATH, BREATH_BY] if engine == "kokoro" and read == "soft" else []))
 
     def narration_files(engine):
         tag = "" if engine == "kokoro" else "_" + engine          # Kokoro keeps the file names it always had
         return (WORK / f"narration{tag}.json", WORK / "audio" / f"narration{tag}_raw.wav",
                 WORK / "audio" / f"narration{tag}.wav")
 
-    def build_narration(engine="kokoro"):
+    def build_narration(engine="kokoro", read="classic"):
         """All lines with their direction (speed, level, pauses) -> one track at -16 LUFS and an exact timeline."""
         t0 = time.perf_counter()
+        soft = engine == "kokoro" and read == "soft"
         spoken = []
         for ln in LINES:
             if engine == "kokoro":
-                a, mk = synth_line(tts_text(ln["text"]), SPEED[ln["voice"]])
+                a, mk = synth_line(tts_text(ln["text"]), (SPEED_SOFT if soft else SPEED)[ln["voice"]])
+                if soft:
+                    a, mk = breathe(a, mk, ln["voice"])
+                    a = ease(a)
                 spoken.append((a, mk, 24000))
             else:
                 a, sr_line = synth_line_vox(tts_text(ln["text"]), ln["voice"], ln["int"])
@@ -2497,7 +2613,8 @@ def _(CACHE, FILM, GAIN_DB, HF_CACHE, LEAD_IN_S, LEXICON, LINES, MODELS, PUNCH_P
         info = {"wav": str(dst), "total_s": len(mono) / sr, "timeline": timeline, "loud_in": m,
                 "wall_s": round(time.perf_counter() - t0, 1), "engine": engine,
                 "voice": VOICE if engine == "kokoro" else "VoxCPM2 (giọng thiết kế)",
-                "lines_key": narration_key(engine), "take": 0 if engine == "kokoro" else narration_take()}
+                "read": "soft" if soft else "classic",
+                "lines_key": narration_key(engine, read), "take": 0 if engine == "kokoro" else narration_take()}
         info_file.write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
         log_event(stage="narration", engine=engine, total_s=round(info["total_s"], 2), wall_s=info["wall_s"])
         return info
@@ -2507,7 +2624,7 @@ def _(CACHE, FILM, GAIN_DB, HF_CACHE, LEAD_IN_S, LEXICON, LINES, MODELS, PUNCH_P
 
 @app.cell
 def _(FILM, FRONTEND_CFG, WORK, build_narration, error_report, fe_run_btn, json, lib_version, mo, narr_btn,
-      narration_files, narration_key, read_json, voice_pick, vox_install, vox_install_btn):
+      narration_files, narration_key, read_json, read_pick, voice_pick, vox_install, vox_install_btn):
     # ---------------------------------------------------------------- 1. narration
     import importlib.util as _ilu3
 
@@ -2518,7 +2635,8 @@ def _(FILM, FRONTEND_CFG, WORK, build_narration, error_report, fe_run_btn, json,
     _force = bool(fe_run_btn.value and _again and not _mark.exists())
     if _force and _eng != "kokoro":
         (WORK / "narration_take.json").write_text(json.dumps(_again), encoding="utf-8")
-    _key = narration_key(_eng)
+    _read = read_pick.value if _eng == "kokoro" else "classic"
+    _key = narration_key(_eng, _read)
     _vmsg = vox_install() if vox_install_btn.value else ""
     _vox_ok = _ilu3.find_spec("voxcpm") is not None
     _old = read_json(narration_files(_eng)[0], None)
@@ -2529,7 +2647,7 @@ def _(FILM, FRONTEND_CFG, WORK, build_narration, error_report, fe_run_btn, json,
                                                          "hoặc chọn lại giọng Kokoro."))
         try:
             with mo.status.spinner(title="Đang tạo giọng đọc..."):
-                narration = build_narration(_eng)
+                narration = build_narration(_eng, _read)
             if _force:
                 _mark.write_text("1", encoding="utf-8")
         except Exception:
@@ -2539,7 +2657,8 @@ def _(FILM, FRONTEND_CFG, WORK, build_narration, error_report, fe_run_btn, json,
         _m, _s = divmod(narration["total_s"], 60)
         _out = mo.vstack([
             mo.md(f"**Giọng đọc xong:** dài **{int(_m)} phút {_s:.0f} giây**, {len(narration['timeline'])} câu, "
-                  f"giọng `{narration['voice']}`."),
+                  f"giọng `{narration['voice']}`"
+                  f"{', đọc kiểu mềm' if narration.get('read') == 'soft' else ''}."),
             mo.audio(src=open(narration["wav"], "rb").read()),
         ])
     else:
@@ -2549,8 +2668,11 @@ def _(FILM, FRONTEND_CFG, WORK, build_narration, error_report, fe_run_btn, json,
                      "**Chọn giọng trước khi làm clip:** mỗi giọng có thời lượng riêng, nên kế hoạch cảnh và mọi clip "
                      "đi theo giọng đang chọn (đổi giọng thì clip của giọng kia vẫn được giữ, không bị xóa). VoxCPM2 "
                      "là giọng *thiết kế bằng mô tả* (không nhại người thật), diễn cảm hơn Kokoro nhưng chưa được "
-                     "kiểm chứng ở đây: nghe hết một lượt, câu nào đọc sai thì báo lại."),
-               mo.hstack([voice_pick, vox_install_btn]), mo.md(_vmsg),
+                     "kiểm chứng ở đây: nghe hết một lượt, câu nào đọc sai thì báo lại.\n\n"
+                     "**Cách đọc (chỉ cho Kokoro):** kiểu *mềm* đọc gần tốc độ tự nhiên của giọng và nghỉ rõ hơn "
+                     "giữa các câu trong cùng một dòng; kiểu *như phim 1* đọc chậm đều như trước. Hai kiểu dài ngắn "
+                     "khác nhau, nên cũng phải chọn xong trước khi làm clip."),
+               mo.hstack([voice_pick, read_pick, vox_install_btn]), mo.md(_vmsg),
                mo.md(f"VoxCPM2: **{'đã cài' if _vox_ok else 'chưa cài'}**."), narr_btn, _out])
     return (narration,)
 
