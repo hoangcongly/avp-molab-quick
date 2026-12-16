@@ -42,7 +42,8 @@
 # LoRAs (both Apache-2.0, so the film can be monetised anywhere). It has no sound of its own: ambience ("cave",
 # "sea", "hall" ...) and effects are synthesised here. This path, the Music 3 score and the VoxCPM2 narrator made
 # film A002 on molab on 2026-12-15 (192 clips in 4.1 h). Added on 2026-12-16 and NOT yet run on a GPU: the short
-# dissolve on calm cuts (softCut), the calm "hold" prompt for the later clips of a long shot, and the lower limiter.
+# dissolve on calm cuts (softCut), the calm "hold" prompt for the later clips of a long shot, the lower limiter,
+# the film finish of the render (finishLook; tried on one still on a laptop) and the music level (musicLevel).
 #
 # STATUS 2026-12-13: the Wan path ran on molab (narration, stills, test clips). The H3 path, the director, the
 # sequence mode, the 480p draft and the reference mode have NEVER run on
@@ -406,6 +407,12 @@ def _(BASE_CHARACTERS, BASE_DISSOLVE, BASE_LEXICON, BASE_LINES, BASE_NEGATIVE, B
         # how far under the voice the background sound sits, in LU. 31 suits clips that bring their own scene
         # sound (H3); a film whose clips are silent wants its background closer (about 24).
         "amb_lu": float(_prod["ambienceLevel"]) if isinstance(_prod.get("ambienceLevel"), (int, float)) else 31.0,
+        # how far under the voice the music sits, in LU (20 unless the film says otherwise; it dips 7 dB more
+        # while the voice speaks)
+        "music_lu": float(_prod["musicLevel"]) if isinstance(_prod.get("musicLevel"), (int, float)) else 20.0,
+        # optional, per film: a film finish on the final frames: {"contrast", "tone", "vignette", "bloom", "grain"},
+        # each 0..1 (see make_finish in the render step). Absent = the frames are left as they are.
+        "finish_look": dict(_prod["finishLook"]) if isinstance(_prod.get("finishLook"), dict) else None,
         # optional, per film: "soft" = the gentler Kokoro reading (near the voice's natural pace, a real pause
         # between the sentences of a line, eased line edges); and words whose phonemes the film spells out itself
         # (names the voice's dictionary gets wrong), as [word, phonemes] in the voice's own phoneme letters
@@ -4651,7 +4658,7 @@ def _(AUDIO, FFMPEG, FILM, LINES, MUSIC_UPLOAD, SFX, SR, ambience_bed, json, lou
                 last_at = at
         # levels relative to the voice (EBU R128): music 20 LU under, ambience 31 LU under, effects 9 LU under
         lv = _lufs(v2, "voice")
-        music = _set_level(music, "music", lv - 20.0)
+        music = _set_level(music, "music", lv - min(30.0, max(12.0, FILM.get("music_lu", 20.0))))
         amb = _set_level(amb, "amb", lv - min(40.0, max(12.0, FILM["amb_lu"])))
         fx = _set_level(fx, "fx", lv - 9.0)
         # H3's own synchronized soundtrack (rain on the roofs in the shot, the drums being struck, the flood...):
@@ -4981,6 +4988,57 @@ def _(AI_DISCLOSURE, CLIP_FPS, CRF, cv2, FFMPEG, FILM, FONT_BOLD, FONT_SUB, FONT
                 pass
         return [_fit_frame(f) for f in frames]
 
+    def make_finish(look, w, h, seed=7):
+        """A film finish for the final frames, or None. `look`: {"contrast", "tone", "vignette", "bloom", "grain"},
+        each 0..1 (0 = off). One gentle curve (mid-tones and highlights a little brighter, the darkest tones a
+        little deeper) with a warm-highlight / cool-shadow tint, a soft glow around the brightest lights, darker
+        corners, and fine grain, which also keeps dark skies from banding once a video site compresses the film."""
+        if not isinstance(look, dict):
+            return None
+        g = {k: min(1.0, max(0.0, float(look.get(k) or 0.0))) for k in ("contrast", "tone", "vignette", "bloom",
+                                                                         "grain")}
+        if not any(g.values()):
+            return None
+        x = np.arange(256, dtype=np.float32) / 255.0
+        curve = x + g["contrast"] * 0.5 * x * (1 - x) * (x - 0.3)
+        lut = np.zeros((256, 1, 3), np.uint8)                    # the frames are RGB
+        warm, cool = (0.020, 0.006, -0.022), (-0.016, 0.002, 0.020)
+        for c in range(3):
+            tint = g["tone"] * (warm[c] * x ** 1.5 + cool[c] * (1 - x) ** 2.5)
+            lut[:, 0, c] = np.clip((curve + tint) * 255.0 + 0.5, 0, 255).astype(np.uint8)
+        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+        r2 = ((xx - w / 2) / (w / 2)) ** 2 + ((yy - h / 2) / (h / 2)) ** 2
+        vig = (1.0 - g["vignette"] * 0.22 * np.clip(r2 / 2.0, 0, 1) ** 1.4).astype(np.float32)
+        vig3 = np.repeat(vig[:, :, None], 3, axis=2)
+        rng = np.random.default_rng(seed)
+        bank = []
+        if g["grain"]:
+            for _ in range(8):
+                n = cv2.GaussianBlur(rng.standard_normal((h, w)).astype(np.float32), (0, 0), 0.7)
+                n = n / n.std() * (g["grain"] * 5.0)
+                bank.append(np.repeat(np.clip(n + 128.0, 0, 255).astype(np.uint8)[:, :, None], 3, axis=2))
+        state = {"i": 0}
+
+        def finish(f):
+            f = cv2.LUT(np.ascontiguousarray(f), lut)
+            if g["bloom"]:
+                small = cv2.resize(f, (w // 4, h // 4), interpolation=cv2.INTER_AREA)
+                hot = cv2.subtract(small, np.full_like(small, 178))      # only what is brighter than about 70 %
+                glow = cv2.resize(cv2.GaussianBlur(hot, (0, 0), 9), (w, h), interpolation=cv2.INTER_LINEAR)
+                f = cv2.addWeighted(f, 1.0, glow, g["bloom"] * 0.9, 0)
+            if g["vignette"]:
+                f = cv2.multiply(f, vig3, dtype=cv2.CV_8U)
+            if bank:
+                k = state["i"]
+                state["i"] = k + 1
+                n = bank[(k * 5) % len(bank)]
+                if (k // len(bank)) % 2:
+                    n = n[:, ::-1]
+                f = cv2.addWeighted(f, 1.0, np.ascontiguousarray(n), 1.0, -128.0)
+            return f
+
+        return finish
+
     def video_encoder():
         """h264_nvenc if this ffmpeg build and the driver support it (tested on a tiny clip), else libx264.
         YouTube re-encodes every upload, so a high-quality NVENC master looks the same after upload."""
@@ -5032,6 +5090,7 @@ def _(AI_DISCLOSURE, CLIP_FPS, CRF, cv2, FFMPEG, FILM, FONT_BOLD, FONT_SUB, FONT
             stdin=subprocess.PIPE, stderr=subprocess.PIPE)
         total_frames = int(round(narration["total_s"] * FPS))
         t_rgb, t_a = title_overlay()
+        fin = make_finish(FILM.get("finish_look"), VID_W, VID_H)
         tl = narration["timeline"]
         t_in = tl[TITLE_AFTER_LINE - 1]["end"] + 0.15
         t_out = tl[TITLE_AFTER_LINE]["start"] - 0.35
@@ -5046,6 +5105,8 @@ def _(AI_DISCLOSURE, CLIP_FPS, CRF, cv2, FFMPEG, FILM, FONT_BOLD, FONT_SUB, FONT
                     if k < xf:            # dissolve from the previous shot's extra frames
                         a = (k + 1) / (xf + 1)
                         f = (carry[k].astype(np.float32) * (1 - a) + f.astype(np.float32) * a).astype(np.uint8)
+                    if fin is not None and f.shape[:2] == (VID_H, VID_W):
+                        f = fin(f)
                     t = (written + 0.5) / FPS
                     if t_in - 0.6 < t < t_out + 0.6:
                         a = min(1.0, (t - (t_in - 0.6)) / 0.6, ((t_out + 0.6) - t) / 0.6)
