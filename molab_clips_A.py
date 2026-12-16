@@ -40,10 +40,12 @@
 #
 # Realistic films (2026-12-15): speed mode "WAN 2.2 A14B" makes the clips with Wan2.2 I2V A14B + the lightx2v 4-step
 # LoRAs (both Apache-2.0, so the film can be monetised anywhere). It has no sound of its own: ambience ("cave",
-# "sea", "hall" ...) and effects are synthesised here. Written against diffusers 0.43 source, NEVER run on a GPU.
+# "sea", "hall" ...) and effects are synthesised here. This path, the Music 3 score and the VoxCPM2 narrator made
+# film A002 on molab on 2026-12-15 (192 clips in 4.1 h). Added on 2026-12-16 and NOT yet run on a GPU: the short
+# dissolve on calm cuts (softCut), the calm "hold" prompt for the later clips of a long shot, and the lower limiter.
 #
 # STATUS 2026-12-13: the Wan path ran on molab (narration, stills, test clips). The H3 path, the director, the
-# sequence mode, the 480p draft, the reference mode, the Music 3 score and the VoxCPM2 narrator have NEVER run on
+# sequence mode, the 480p draft and the reference mode have NEVER run on
 # a GPU: they were written against the
 # source of diffusers 0.43 (modular pipelines minimax_h3 / pika_h3_flex) and the model cards, and checked on the
 # laptop for syntax and marimo structure only. Speed, memory and how well H3 keeps the painted style are unmeasured;
@@ -390,6 +392,13 @@ def _(BASE_CHARACTERS, BASE_DISSOLVE, BASE_LEXICON, BASE_LINES, BASE_NEGATIVE, B
         # sentence about how it was made ({video}, {voice}, {music} are filled in)
         "lead_in": float(_prod["leadIn"]) if isinstance(_prod.get("leadIn"), (int, float)) else None,
         "interp": str(_prod.get("interp") or "mci").strip(),
+        # optional, per film: seconds of a short dissolve on calm cuts inside a section (0 = every cut is hard).
+        # Used where both shots last at least 2 s and the incoming line's intensity is at most softCutUpTo
+        # (3 unless the film says otherwise; 4 leaves hard cuts only on the strongest lines).
+        "soft_cut": min(0.5, max(0.0, float(_prod["softCut"]))) if isinstance(_prod.get("softCut"), (int, float))
+        else 0.0,
+        "soft_cut_up_to": min(5, max(1, int(_prod["softCutUpTo"]))) if isinstance(_prod.get("softCutUpTo"), int)
+        else 3,
         "disclosure": str(_prod.get("disclosure") or "").strip(),
         # "motion": the clip prompt is the shot's motion text alone (an image-to-video model reads the scene from
         # the start frame; repeating the picture's description makes it move less)
@@ -2678,7 +2687,7 @@ def _(FILM, FRONTEND_CFG, WORK, build_narration, error_report, fe_run_btn, json,
 
 
 @app.cell
-def _(CLIP_FPS, CLIP_MAX, DISSOLVE, FPS, FRAME_BUCKETS, LINES, PUNCT, TITLE_AFTER_LINE, XFADE_S, key_of):
+def _(CLIP_FPS, CLIP_MAX, DISSOLVE, FILM, FPS, FRAME_BUCKETS, LINES, PUNCT, TITLE_AFTER_LINE, XFADE_S, key_of):
     # ---------------------------------------------------------------- shot plan functions
     import math
 
@@ -2708,14 +2717,22 @@ def _(CLIP_FPS, CLIP_MAX, DISSOLVE, FPS, FRAME_BUCKETS, LINES, PUNCT, TITLE_AFTE
                     t = _cut_time(seg, ln["text"], phrase)
                 sid = f"L{n:02d}" + ("abcdef"[k] if many else "")
                 section_turn = n > 1 and LINES[n - 2]["sec"] != ln["sec"] and k == 0 and ln["sec"] in DISSOLVE
+                # "action >> continuation": the continuation is for the later parts of a long shot (video_prompt)
+                motion, _, motion_more = str(motion).partition(">>")
                 shots.append({"id": sid, "line": n, "sec": ln["sec"], "start": t, "picture": picture,
-                              "motion": motion, "int": ln["int"],
+                              "motion": motion.strip(), "motion_more": motion_more.strip(), "int": ln["int"],
                               "xfade_in": XFADE_S * (1.5 if section_turn else 1.0) if section_turn else 0.0,
                               "title": n == TITLE_AFTER_LINE})
         total = narration["total_s"]
         for a, b in zip(shots, shots[1:]):
             a["end"] = b["start"]
         shots[-1]["end"] = total
+        soft = float(FILM.get("soft_cut") or 0.0)
+        if soft > 0:
+            for a, b in zip(shots, shots[1:]):
+                if (not b["xfade_in"] and b["int"] <= int(FILM.get("soft_cut_up_to") or 3)
+                        and min(a["end"] - a["start"], b["end"] - b["start"]) >= 2.0):
+                    b["xfade_in"] = soft
         for i, s in enumerate(shots):
             s["frames"] = int(round(s["end"] * FPS)) - int(round(s["start"] * FPS))
             tail = shots[i + 1]["xfade_in"] if i + 1 < len(shots) else 0.0
@@ -3042,11 +3059,22 @@ def _(CACHE, CHARACTERS, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, FFMPEG, FILM, FRONTEND
     torch.backends.cudnn.allow_tf32 = True
     torch.backends.cudnn.benchmark = True
 
-    def video_prompt(s):
+    HOLD_PROMPT = ("The same moment continues without a break: nothing new begins and nothing is undone, only "
+                   "small natural movement of breath, cloth, light and air.")
+
+    def video_prompt(s, k=0):
+        """The text for part k of a shot's clip. Part 0 gets the shot's action. A later part starts from the last
+        frame of the part before it, where that action is already done; given the same words again the model
+        undid the action to do it once more (A002: a sheathed sword came back out). So a later part gets the
+        continuation written after ">>" in the motion text, or else a calm hold with the same camera move."""
+        motion = s["motion"]
+        if k:
+            cam = motion.rsplit(";", 1)[-1].strip() if ";" in motion else ""
+            motion = s.get("motion_more") or (HOLD_PROMPT + (" " + cam[:1].upper() + cam[1:] if cam else ""))
         pic = s["picture"]
         if pic.startswith("@") or FILM.get("clip_prompt") == "motion":
-            return f"{s['motion']} {VIDEO_STYLE}"
-        return f"{pic.rstrip('. ')}. {s['motion']} {VIDEO_STYLE}"
+            return f"{motion} {VIDEO_STYLE}"
+        return f"{pic.rstrip('. ')}. {motion} {VIDEO_STYLE}"
 
     def clip_seed(s):
         return s["seed"] + 500009 * int(read_json(WORK / "clip_redo.json", {}).get(s["id"], 0))
@@ -3070,10 +3098,10 @@ def _(CACHE, CHARACTERS, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, FFMPEG, FILM, FRONTEND
             key = key_of(str(still_file.name), _prompt_of(s, mode), clip_seed(s), SPEED_MODES[mode][:4], parts,
                          MODELS[model][1], canvas_of(mode), "h3p2", *_ref_sig(s, mode))
         elif model == "wan14":
-            key = key_of(str(still_file.name), video_prompt(s), clip_seed(s), SPEED_MODES[mode][:4], parts[:k + 1],
+            key = key_of(str(still_file.name), video_prompt(s, k), clip_seed(s), SPEED_MODES[mode][:4], parts[:k + 1],
                          MODELS[model][1], MODELS["wan14_lora"][1], canvas_of(mode), FILM["interp"], "w14a")
         else:
-            key = key_of(str(still_file.name), video_prompt(s), clip_seed(s), SPEED_MODES[mode][:4], parts[:k + 1],
+            key = key_of(str(still_file.name), video_prompt(s, k), clip_seed(s), SPEED_MODES[mode][:4], parts[:k + 1],
                          MODELS[model][1], CLIP_W, CLIP_H, "vae-bf16")
         return CLIPS / f"{s['id']}_p{k}_{parts[k]}f_{key}.mp4"
 
@@ -3531,7 +3559,7 @@ def _(CACHE, CHARACTERS, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, FFMPEG, FILM, FRONTEND
         for attempt in (0, 1):
             try:
                 with GpuSampler() as gs, torch.inference_mode():
-                    frames = pipe(image=start, prompt_embeds=emb[video_prompt(s)].to("cuda", torch.bfloat16),
+                    frames = pipe(image=start, prompt_embeds=emb[video_prompt(s, k)].to("cuda", torch.bfloat16),
                                   negative_prompt_embeds=emb[NEGATIVE].to("cuda", torch.bfloat16),
                                   height=h_px, width=w_px, num_frames=_wan14_frames(n24),
                                   num_inference_steps=steps, guidance_scale=1.0, guidance_scale_2=1.0,
@@ -3589,7 +3617,7 @@ def _(CACHE, CHARACTERS, CLIPS, CLIP_FPS, CLIP_H, CLIP_W, FFMPEG, FILM, FRONTEND
 
         t0 = _t.perf_counter()
         with GpuSampler() as gs, torch.inference_mode():
-            frames = pipe(image=start, prompt_embeds=emb[video_prompt(s)].to("cuda", torch.bfloat16),
+            frames = pipe(image=start, prompt_embeds=emb[video_prompt(s, k)].to("cuda", torch.bfloat16),
                           negative_prompt_embeds=emb[NEGATIVE].to("cuda", torch.bfloat16),
                           height=CLIP_H, width=CLIP_W, num_frames=s["parts"][k], num_inference_steps=steps,
                           guidance_scale=guidance, generator=torch.Generator("cuda").manual_seed(clip_seed(s) + k),
@@ -3925,7 +3953,8 @@ def _(budget_in, CLIP_FPS, CLIPS, clips_btn, director_cb, encode_prompts, error_
                                        status=lambda t: _bar.update(increment=0, subtitle=t))
                 _msg += _note
             else:
-                _emb = encode_prompts([video_prompt(s) for s in _run], SPEED_MODES[_steps][3])
+                _emb = encode_prompts([video_prompt(s, _k) for s in _run for _k in range(len(s["parts"]))],
+                                      SPEED_MODES[_steps][3])
                 with mo.status.progress_bar(total=sum(len(s["parts"]) for s in _run), title="Đang tạo clip",
                                             show_eta=True, show_rate=True) as _bar:
                     for _s in _run:
@@ -4667,7 +4696,7 @@ def _(AUDIO, FFMPEG, FILM, LINES, MUSIC_UPLOAD, SFX, SR, ambience_bed, json, lou
         dst = AUDIO / "mix.wav"
         af = (f"loudnorm=I=-14:TP=-1.5:LRA=11:measured_I={m['I']}:measured_TP={m['TP']}:measured_LRA={m['LRA']}:"
               f"measured_thresh={m['thresh']}:offset={m['offset']}:linear=true,"
-              "aresample=192000,alimiter=limit=0.79:attack=1:release=60:level=false,aresample=48000")
+              "aresample=192000,alimiter=limit=0.71:attack=1:release=60:level=false,aresample=48000")
         run_ffmpeg(["-i", mix_path, "-af", af, "-ar", SR, "-ac", 2, "-c:a", "pcm_s24le", dst])
         after = loudness(dst)
         info = {"mix": str(dst), "loudness": after, "music": music_src, "sfx": placed,
@@ -5933,7 +5962,8 @@ def _(amb_pick, AUDIO, budget_in, build_frontend_zip, build_mix, CHARACTERS, cli
                                          status=lambda t: _bar.update(increment=0, subtitle=t))
                 _logs.append(f"- **Clip H3:** đã tạo {_nc}/{len(_run_units)} clip mới. {_cnote}")
             else:
-                _emb = encode_prompts([video_prompt(s) for s in _run_units], SPEED_MODES[_steps][3])
+                _emb = encode_prompts([video_prompt(s, _k) for s in _run_units for _k in range(len(s["parts"]))],
+                                      SPEED_MODES[_steps][3])
                 _nc = 0
                 with mo.status.progress_bar(total=sum(len(s["parts"]) for s in _run_units),
                                             title="Đang tạo clip theo hàng đợi Frontend") as _bar:
